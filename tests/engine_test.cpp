@@ -1,0 +1,138 @@
+// Engine tests: filter curves vs analog targets, transparency at neutral, Warm stage sanity.
+// c++ -O2 -std=c++17 -ISource tests/engine_test.cpp -o engine_test && ./engine_test
+#include "Engine.h"
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+using namespace deq;
+static int fails = 0;
+#define CHECK(cond, ...) do { if (! (cond)) { std::printf ("FAIL: " __VA_ARGS__); std::printf ("\n"); ++fails; } } while (0)
+
+static double analogDb (const Analog& h, double f) { return 10 * std::log10 (h.mag2 (2 * pi * f)); }
+
+// worst deviation (dB) between digital and analog prototype over 20 Hz .. min(20k, 0.45 fs)
+static double worstDev (Kind k, double f0, double g, bool narrow, double fs, double fmax = 20000)
+{
+    const Coeffs c = design (k, f0, g, narrow, fs);
+    const Analog h = analogFor (k, f0, g, narrow);
+    double worst = 0;
+    for (double f = 20; f <= std::min (fmax, 0.45 * fs); f *= 1.02)
+    {
+        const double a = analogDb (h, f), d = c.magDb (f, fs);
+        if (a < -40) continue;   // ignore deep stopband
+        worst = std::max (worst, std::abs (a - d));
+    }
+    return worst;
+}
+
+int main()
+{
+    // 1. curves match the analog prototypes, every step, at 44.1 / 48 / 96 kHz
+    for (double fs : { 44100.0, 48000.0, 96000.0 })
+    {
+        double w1 = 0, w2 = 0, w3 = 0;
+        for (int b = 0; b < numBands; ++b)
+            for (int fi = 0; fi < numFreq; ++fi)
+                for (int gi : { 0, 3, 8, 10, 12, 14, 18, 22 })
+                    for (int sw = 0; sw < 2; ++sw)
+                    {
+                        const Kind k = Engine::kindFor (b, sw);
+                        const double f0 = freqTable (b)[fi], g = gainTable()[gi];
+                        if (k == Kind::highCut && f0 > 0.45 * fs) continue;
+                        const double fmax = (k == Kind::highShelf && f0 > 0.4 * fs) ? 16000 : 20000;
+                        const double d = worstDev (k, f0, g, sw, fs, fmax);
+                        if (k == Kind::bell) w1 = std::max (w1, d);
+                        else if (k == Kind::lowShelf || k == Kind::highShelf) w2 = std::max (w2, d);
+                        else w3 = std::max (w3, d);
+                        if (d > 1.0) std::printf ("  dev %.2f dB  fs %.0f band %d f %.0f g %.1f sw %d\n", d, fs, b, f0, g, sw);
+                    }
+        std::printf ("fs %.0f: worst deviation bells %.3f dB, shelves %.3f dB, cuts %.3f dB\n", fs, w1, w2, w3);
+        CHECK (w1 < 1.25, "bells deviate %.2f dB at %.0f", w1, fs);
+        CHECK (w2 < 1.0, "shelves deviate %.2f dB at %.0f", w2, fs);
+        CHECK (w3 < 1.25, "cuts deviate %.2f dB at %.0f", w3, fs);
+    }
+
+    // 2. proportional Q: bandwidth narrows as gain rises
+    CHECK (bellQ (15, false) > bellQ (2, false) * 1.4, "proportional Q");
+    std::printf ("Q wide: %.2f @2 dB, %.2f @15 dB | narrow: %.2f @2 dB, %.2f @15 dB\n",
+                 bellQ (2, false), bellQ (15, false), bellQ (2, true), bellQ (15, true));
+
+    // 3. symmetry: cut is the mirror of boost
+    {
+        const Coeffs up = design (Kind::bell, 1000, 6, false, 48000), dn = design (Kind::bell, 1000, -6, false, 48000);
+        double worst = 0;
+        for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (up.magDb (f, 48000) + dn.magDb (f, 48000)));
+        CHECK (worst < 0.05, "boost/cut symmetry %.3f", worst);
+    }
+
+    // 4. resonant cut: peak of about +15 dB at full resonance, gentle at minimum
+    {
+        const Coeffs c = design (Kind::lowCut, 60, 15, false, 48000);
+        double pk = -100; for (double f = 20; f < 500; f *= 1.01) pk = std::max (pk, c.magDb (f, 48000));
+        std::printf ("low cut 60 Hz full resonance peak: %.1f dB\n", pk);
+        CHECK (pk > 12 && pk < 17, "cut resonance peak %.1f", pk);
+    }
+
+    // 5. neutral settings are bit transparent
+    {
+        Engine e; Params p; e.prepare (48000); e.setParams (p);
+        std::vector<float> L (4096), R (4096), L0, R0;
+        for (int i = 0; i < 4096; ++i) { L[i] = (float) std::sin (i * 0.01) * 0.5f; R[i] = (float) std::cos (i * 0.013) * 0.4f; }
+        L0 = L; R0 = R;
+        e.process (L.data(), R.data(), 4096);
+        bool same = true; for (int i = 0; i < 4096; ++i) same &= (L[i] == L0[i] && R[i] == R0[i]);
+        CHECK (same, "neutral not bit transparent");
+        p.ms = true; e.setParams (p);
+        L = L0; R = R0; e.process (L.data(), R.data(), 4096);
+        same = true; for (int i = 0; i < 4096; ++i) same &= (std::abs (L[i] - L0[i]) < 1e-6f && std::abs (R[i] - R0[i]) < 1e-6f);
+        CHECK (same, "neutral M/S not transparent");
+    }
+
+    // 6. engine applies the curve: +6 dB at 1 kHz on Middle
+    {
+        Engine e; Params p; p.ch[0].gain[2] = 19; p.ch[0].freq[2] = 6; e.prepare (48000); e.waitForTable(); e.setParams (p);
+        const int n = 48000; std::vector<float> L (n), R (n);
+        for (int i = 0; i < n; ++i) L[i] = R[i] = (float) (0.1 * std::sin (2 * pi * 1000 * i / 48000.0));
+        e.process (L.data(), R.data(), n);
+        double rms = 0; for (int i = n / 2; i < n; ++i) rms += L[i] * L[i]; rms = std::sqrt (rms / (n / 2));
+        const double db = 20 * std::log10 (rms / (0.1 / std::sqrt (2.0)));
+        std::printf ("Middle +7 dB @1k measured %.2f dB (expected %.2f)\n", db, e.responseDb (0, 1000));
+        CHECK (std::abs (db - 7) < 0.2, "engine gain %.2f", db);
+    }
+
+    // 7. Warm: transparent-ish at low level / low frequency, THD rises with level and frequency, no aliasing blow-up
+    {
+        auto thd = [] (double level, double f, double fs)
+        {
+            Warm w; w.prepare (fs);
+            const int n = (int) fs;
+            std::vector<double> y (n);
+            for (int i = 0; i < n; ++i) y[i] = w.tick (level * std::sin (2 * pi * f * i / fs));
+            // fundamental by correlation, residual = total - fundamental
+            double s = 0, c = 0; const int a = n / 2;
+            for (int i = a; i < n; ++i) { s += y[i] * std::sin (2 * pi * f * i / fs); c += y[i] * std::cos (2 * pi * f * i / fs); }
+            s *= 2.0 / (n - a); c *= 2.0 / (n - a);
+            double res = 0, tot = 0;
+            for (int i = a; i < n; ++i)
+            {
+                const double fund = s * std::sin (2 * pi * f * i / fs) + c * std::cos (2 * pi * f * i / fs);
+                res += (y[i] - fund) * (y[i] - fund); tot += fund * fund;
+            }
+            return std::make_pair (100 * std::sqrt (res / tot), 20 * std::log10 (std::sqrt (s * s + c * c) / level));
+        };
+        for (double lv : { 0.125, 0.5, 1.0 })
+            for (double f : { 100.0, 1000.0, 5000.0, 10000.0, 15000.0 })
+            {
+                auto r = thd (lv, f, 48000);
+                std::printf ("warm  %5.1f dBFS  %6.0f Hz  THD+N %.4f %%  gain %+.2f dB\n", 20 * std::log10 (lv), f, r.first, r.second);
+            }
+        auto low = thd (0.125, 1000, 48000), hiLevel = thd (1.0, 10000, 48000);
+        CHECK (low.first < 0.05, "warm low-level THD %.4f", low.first);
+        CHECK (hiLevel.first > low.first * 5, "warm THD should rise with level/frequency");
+        CHECK (std::abs (low.second) < 0.3, "warm passband gain %.2f", low.second);
+    }
+
+    std::printf (fails ? "\n%d FAILURES\n" : "\nALL TESTS PASSED\n", fails);
+    return fails ? 1 : 0;
+}
