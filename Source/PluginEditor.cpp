@@ -173,14 +173,14 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
             for (int s : gainLabelSteps) gk.labels.push_back ({ s, utf (deq::gainLabel (deq::gainTable()[s])) });
             gk.readout = [this, c, b]
             {
-                const int gi = (int) param (ids::gain (c, b));
+                const int src = srcChannel (c);
+                const int gi = (int) param (ids::gain (src, b));
                 const double g = deq::gainTable()[jlimit (0, deq::numGain - 1, gi)];
-                const bool cut = (b == 0 || b == 4) && param (ids::sw (c, b)) > 0.5f;
+                const bool cut = (b == 0 || b == 4) && param (ids::sw (src, b)) > 0.5f;
                 if (cut) return std::make_pair (g <= 0 ? String::fromUTF8 ("Réso") : utf (deq::gainLabel (g)), String (g <= 0 ? "douce" : "dB réso"));
                 return std::make_pair (utf (deq::gainLabel (g)), String ("dB"));
             };
             addAndMakeVisible (gk);
-            gainAtt[c][b] = std::make_unique<SliderAtt> (proc.apvts, ids::gain (c, b), gk);
             gk.setDoubleClickReturnValue (true, deq::gainZero);
             gk.onValueChange = [&gk] { gk.repaint(); };
 
@@ -189,21 +189,18 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
             for (int s = 0; s < deq::numFreq; ++s) fk.labels.push_back ({ s, utf (deq::freqLabel (deq::freqTable (b)[s])) });
             fk.readout = [this, c, b]
             {
-                const int fi = jlimit (0, deq::numFreq - 1, (int) param (ids::freq (c, b)));
+                const int fi = jlimit (0, deq::numFreq - 1, (int) param (ids::freq (srcChannel (c), b)));
                 const double f = deq::freqTable (b)[fi];
                 return f < 1000 ? std::make_pair (utf (deq::freqLabel (f)), String ("Hz"))
                                 : std::make_pair (utf (deq::freqLabel (f)), String ("Hz"));
             };
             addAndMakeVisible (fk);
-            freqAtt[c][b] = std::make_unique<SliderAtt> (proc.apvts, ids::freq (c, b), fk);
             fk.setDoubleClickReturnValue (true, deq::freqDefault[b]);
 
             inBtn[c][b] = std::make_unique<LedButton> ("IN", ui::ledWhite);
             swBtn[c][b] = std::make_unique<LedButton> ((b == 0 || b == 4) ? "CUT" : "NARROW", ui::ledRed);
             soloBtn[c][b] = std::make_unique<LedButton> ("S", ui::ledAmber);
             for (auto* bt : { inBtn[c][b].get(), swBtn[c][b].get(), soloBtn[c][b].get() }) addAndMakeVisible (*bt);
-            inAtt[c][b] = std::make_unique<ButtonAtt> (proc.apvts, ids::in (c, b), *inBtn[c][b]);
-            swAtt[c][b] = std::make_unique<ButtonAtt> (proc.apvts, ids::sw (c, b), *swBtn[c][b]);
             swBtn[c][b]->onStateChange = [&gk] { gk.repaint(); };
             soloBtn[c][b]->setClickingTogglesState (false);
             soloBtn[c][b]->onClick = [this, b]
@@ -285,6 +282,16 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
     setTip (bypassBtn, String::fromUTF8 ("Contourne tout le plugin (fondu court, sans clic)."));
     setTip (tipsBtn, String::fromUTF8 ("Affiche l'aide en bas de la façade."));
 
+    linkBtn.onClick = [this]
+    {
+        // unlinking: the right channel starts from the shared settings
+        if (param ("link") < 0.5f)
+            for (int b = 0; b < deq::numBands; ++b)
+                for (auto f : { &ids::gain, &ids::freq, &ids::in, &ids::sw })
+                    setParam ((*f) (1, b), proc.apvts.getParameter ((*f) (0, b))->convertFrom0to1 (proc.apvts.getParameter ((*f) (0, b))->getValue()));
+    };
+    lastLink = param ("link") > 0.5f;
+    attachChannels();
     addMouseListener (this, true);
     setSize (baseW, baseH);
     startTimerHz (20);
@@ -295,6 +302,24 @@ DvianceEqView::~DvianceEqView()
     presetBox.setLookAndFeel (nullptr);
     for (auto& b : abBtn) b.setLookAndFeel (nullptr);
     for (auto* b : { &copyBtn, &bypassBtn, &tipsBtn }) b->setLookAndFeel (nullptr);
+}
+
+int DvianceEqView::srcChannel (int c) const { return (c == 1 && param ("link") > 0.5f) ? 0 : c; }
+
+// Linked: the right column drives and shows the left channel's parameters.
+void DvianceEqView::attachChannels()
+{
+    for (int c = 0; c < 2; ++c)
+        for (int b = 0; b < deq::numBands; ++b)
+        {
+            const int src = srcChannel (c);
+            gainAtt[c][b].reset(); freqAtt[c][b].reset(); inAtt[c][b].reset(); swAtt[c][b].reset();
+            gainAtt[c][b] = std::make_unique<SliderAtt> (proc.apvts, ids::gain (src, b), gainKnob[c][b]);
+            freqAtt[c][b] = std::make_unique<SliderAtt> (proc.apvts, ids::freq (src, b), freqKnob[c][b]);
+            inAtt[c][b] = std::make_unique<ButtonAtt> (proc.apvts, ids::in (src, b), *inBtn[c][b]);
+            swAtt[c][b] = std::make_unique<ButtonAtt> (proc.apvts, ids::sw (src, b), *swBtn[c][b]);
+            gainKnob[c][b].repaint(); freqKnob[c][b].repaint();
+        }
 }
 
 void DvianceEqView::setTip (Component& c, const String& t) { c.getProperties().set ("tip", t); }
@@ -505,6 +530,7 @@ void DvianceEqView::timerCallback()
     if ((bool) tipsBtn.getProperties()["ledOn"] != tipsOn) { tipsBtn.getProperties().set ("ledOn", tipsOn); tipsBtn.repaint(); }
 
     const bool ms = param ("ms") > 0.5f, link = param ("link") > 0.5f;
+    if (link != lastLink) attachChannels();
     if (ms != lastMs || link != lastLink) { lastMs = ms; lastLink = link; repaint (0, 0, baseW, 60); }
 
     const float gm = proc.engine.gainMatchDb();

@@ -11,8 +11,7 @@ inline juce::String in (int c, int b)   { return "in" + juce::String (c) + juce:
 inline juce::String sw (int c, int b)   { return "sw" + juce::String (c) + juce::String (b); }
 }
 
-class DvianceEqProcessor : public juce::AudioProcessor,
-                           private juce::AudioProcessorValueTreeState::Listener
+class DvianceEqProcessor : public juce::AudioProcessor
 {
 public:
     DvianceEqProcessor();
@@ -57,9 +56,7 @@ public:
     deq::Engine engine;
 
 private:
-    void parameterChanged (const juce::String& id, float value) override;
     void updateEngineParams();
-    bool syncing = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DvianceEqProcessor)
 };

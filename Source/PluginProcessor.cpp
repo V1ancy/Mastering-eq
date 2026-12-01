@@ -13,21 +13,9 @@ DvianceEqProcessor::DvianceEqProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
-    for (int c = 0; c < 2; ++c)
-        for (int b = 0; b < deq::numBands; ++b)
-            for (auto& id : { ids::gain (c, b), ids::freq (c, b), ids::in (c, b), ids::sw (c, b) })
-                apvts.addParameterListener (id, this);
-    apvts.addParameterListener ("link", this);
 }
 
-DvianceEqProcessor::~DvianceEqProcessor()
-{
-    for (int c = 0; c < 2; ++c)
-        for (int b = 0; b < deq::numBands; ++b)
-            for (auto& id : { ids::gain (c, b), ids::freq (c, b), ids::in (c, b), ids::sw (c, b) })
-                apvts.removeParameterListener (id, this);
-    apvts.removeParameterListener ("link", this);
-}
+DvianceEqProcessor::~DvianceEqProcessor() {}
 
 juce::AudioProcessorValueTreeState::ParameterLayout DvianceEqProcessor::createLayout()
 {
@@ -62,37 +50,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout DvianceEqProcessor::createLa
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "bypass", 1 }, "Bypass", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "tips", 1 }, "Tips", true));
     return layout;
-}
-
-// Link: both channels share the same settings. Copy on enable, then mirror every change.
-void DvianceEqProcessor::parameterChanged (const juce::String& id, float)
-{
-    if (syncing) return;
-    const bool link = apvts.getRawParameterValue ("link")->load() > 0.5f;
-    if (! link) return;
-
-    juce::ScopedValueSetter<bool> guard (syncing, true);
-    auto copy = [this] (const juce::String& from, const juce::String& to)
-    {
-        auto* src = apvts.getParameter (from);
-        auto* dst = apvts.getParameter (to);
-        if (src && dst && dst->getValue() != src->getValue())
-            dst->setValueNotifyingHost (src->getValue());
-    };
-
-    if (id == "link")
-    {
-        for (int b = 0; b < deq::numBands; ++b)
-            for (auto f : { &ids::gain, &ids::freq, &ids::in, &ids::sw })
-                copy ((*f) (0, b), (*f) (1, b));
-        return;
-    }
-    // id like g03 / f13 / in12 / sw04 : channel digit is the one before the band digit
-    const int len = id.length();
-    if (len < 3) return;
-    const int c = id[len - 2] - '0', b = id[len - 1] - '0';
-    const juce::String prefix = id.dropLastCharacters (2);
-    copy (prefix + juce::String (c) + juce::String (b), prefix + juce::String (1 - c) + juce::String (b));
 }
 
 void DvianceEqProcessor::updateEngineParams()
@@ -156,7 +113,6 @@ void DvianceEqProcessor::setStateInformation (const void* data, int size)
         {
             auto state = juce::ValueTree::fromXml (*xml);
             uiScale = juce::jlimit (0.6f, 1.6f, (float) (double) state.getProperty ("editorScale", 1.0));
-            juce::ScopedValueSetter<bool> guard (syncing, true);
             apvts.replaceState (state);
         }
 }
@@ -214,7 +170,6 @@ void DvianceEqProcessor::selectAB (int slot)
     if (abState[slot].isValid())
     {
         const bool tips = apvts.getRawParameterValue ("tips")->load() > 0.5f;
-        juce::ScopedValueSetter<bool> guard (syncing, true);
         apvts.replaceState (abState[slot].createCopy());
         if (auto* t = apvts.getParameter ("tips")) t->setValueNotifyingHost (tips ? 1.0f : 0.0f);
     }

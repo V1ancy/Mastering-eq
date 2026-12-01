@@ -64,6 +64,8 @@ private:
     juce::Path capsulePath() const;
     void setTip (juce::Component&, const juce::String&);
     float bandX (int side, int band) const;
+    int srcChannel (int c) const;
+    void attachChannels();
 
     DvianceEqProcessor& proc;
     PillLook pillLook;
