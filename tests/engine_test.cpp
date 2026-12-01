@@ -34,11 +34,13 @@ int main()
         double w1 = 0, w2 = 0, w3 = 0;
         for (int b = 0; b < numBands; ++b)
             for (int fi = 0; fi < numFreq; ++fi)
-                for (int gi : { 0, 3, 8, 10, 12, 14, 18, 22 })
+                for (int gi : { 1, 3, 6, 10, 14, 16, 19, 22 })
                     for (int sw = 0; sw < 2; ++sw)
+                      for (int sign : { 1, -1 })
                     {
                         const Kind k = Engine::kindFor (b, sw);
-                        const double f0 = freqTable (b)[fi], g = gainTable()[gi];
+                        if ((k == Kind::lowCut || k == Kind::highCut) && sign < 0) continue;
+                        const double f0 = freqTable (b)[fi], g = sign * gainTable()[gi];
                         if (k == Kind::highCut && f0 > 0.45 * fs) continue;
                         const double fmax = (k == Kind::highShelf && f0 > 0.4 * fs) ? 16000 : 20000;
                         const double d = worstDev (k, f0, g, sw, fs, fmax);
@@ -91,7 +93,7 @@ int main()
 
     // 6. engine applies the curve: +6 dB at 1 kHz on Middle
     {
-        Engine e; Params p; p.ch[0].gain[2] = 19; p.ch[0].freq[2] = 6; e.prepare (48000); e.waitForTable(); e.setParams (p);
+        Engine e; Params p; p.ch[0].gain[2] = 14; p.ch[0].freq[2] = 6; e.prepare (48000); e.waitForTable(); e.setParams (p);
         const int n = 48000; std::vector<float> L (n), R (n);
         for (int i = 0; i < n; ++i) L[i] = R[i] = (float) (0.1 * std::sin (2 * pi * 1000 * i / 48000.0));
         e.process (L.data(), R.data(), n);
@@ -99,6 +101,39 @@ int main()
         const double db = 20 * std::log10 (rms / (0.1 / std::sqrt (2.0)));
         std::printf ("Middle +7 dB @1k measured %.2f dB (expected %.2f)\n", db, e.responseDb (0, 1000));
         CHECK (std::abs (db - 7) < 0.2, "engine gain %.2f", db);
+    }
+
+    // 6b. parallel boosts: two +6 dB bells on the same frequency add in amplitude (+9.5 dB, not +12),
+    //     a cut runs in series and stays the exact mirror
+    {
+        Engine e; Params p;
+        p.ch[0].gain[2] = 12; p.ch[0].freq[2] = 5;   // Middle +6 @ 700 Hz
+        p.ch[0].gain[3] = 12; p.ch[0].freq[3] = 0;   // Top +6 @ 700 Hz
+        e.prepare (48000); e.waitForTable(); e.setParams (p);
+        const double both = e.responseDb (0, 700);
+        std::printf ("parallel: two +6 dB bells at 700 Hz -> %.2f dB (series would be 12)\n", both);
+        CHECK (std::abs (both - 20 * std::log10 (3.0)) < 0.15, "parallel sum %.2f", both);
+
+        Params q; q.ch[0].gain[2] = 12; q.ch[0].freq[2] = 5; q.ch[0].cut[2] = true;
+        q.ch[0].gain[3] = 12; q.ch[0].freq[3] = 0; q.ch[0].cut[3] = true;
+        Engine e2; e2.prepare (48000); e2.waitForTable(); e2.setParams (q);
+        const double cuts = e2.responseDb (0, 700);
+        std::printf ("series: two -6 dB cuts at 700 Hz -> %.2f dB\n", cuts);
+        CHECK (cuts < -11.5, "series cuts %.2f", cuts);
+
+        Params r; r.ch[0].gain[2] = 12; r.ch[0].freq[2] = 6;
+        Params rc = r; rc.ch[0].cut[2] = true;
+        Engine e3, e4; e3.prepare (48000); e4.prepare (48000); e3.waitForTable(); e4.waitForTable(); e3.setParams (r); e4.setParams (rc);
+        double worst = 0; for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (e3.responseDb (0, f) + e4.responseDb (0, f)));
+        CHECK (worst < 0.05, "single band boost/cut mirror %.3f", worst);
+
+        // measured: parallel engine on a sine agrees with the computed response
+        const int n = 48000; std::vector<float> L (n), R (n);
+        for (int i = 0; i < n; ++i) L[i] = R[i] = (float) (0.1 * std::sin (2 * pi * 700 * i / 48000.0));
+        e.process (L.data(), R.data(), n);
+        double rms = 0; for (int i = n / 2; i < n; ++i) rms += L[i] * L[i]; rms = std::sqrt (rms / (n / 2));
+        const double db = 20 * std::log10 (rms / (0.1 / std::sqrt (2.0)));
+        CHECK (std::abs (db - both) < 0.1, "parallel measured %.2f vs %.2f", db, both);
     }
 
     // 7. Warm: transparent-ish at low level / low frequency, THD rises with level and frequency, no aliasing blow-up

@@ -29,11 +29,13 @@ constexpr double pi = 3.14159265358979323846;
 // stepped tables
 inline const double* gainTable()
 {
-    static const double t[numGain] = { -15, -12, -9, -7, -5, -4, -3, -2, -1.5, -1, -0.5, 0,
-                                       0.5, 1, 1.5, 2, 3, 4, 5, 7, 9, 12, 15 };
+    // unipolar like the reference unit (boost or cut chosen with the CUT button):
+    // 0 to 7 dB in 0.5 dB steps, then 8 to 15 dB in 1 dB steps
+    static const double t[numGain] = { 0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7,
+                                       8, 9, 10, 11, 12, 13, 14, 15 };
     return t;
 }
-constexpr int gainZero = 11;
+constexpr int gainZero = 0;
 
 inline const double* freqTable (int band)
 {
@@ -431,7 +433,8 @@ struct ChannelParams
     int gain[numBands] { gainZero, gainZero, gainZero, gainZero, gainZero };
     int freq[numBands] { freqDefault[0], freqDefault[1], freqDefault[2], freqDefault[3], freqDefault[4] };
     bool in[numBands] { true, true, true, true, true };
-    bool sw[numBands] {};          // band 0/4: cut mode, bands 1-3: narrow
+    bool sw[numBands] {};          // band 0/4: filter mode (resonant low/high cut), bands 1-3: narrow
+    bool cut[numBands] {};         // CUT button: the band cuts instead of boosting
 };
 
 struct Params
@@ -457,13 +460,22 @@ public:
         worker = std::thread ([this, sr = sampleRate]
         {
             for (int b = 0; b < numBands && ! stopFlag.load(); ++b)
-                for (int sw = 0; sw < 2; ++sw)
+                for (int v = 0; v < 4; ++v)
+                {
+                    const bool sw = v & 1, cut = v & 2;
+                    const Kind k = kindFor (b, sw);
+                    const bool filter = (k == Kind::lowCut || k == Kind::highCut);
                     for (int fi = 0; fi < numFreq; ++fi)
                         for (int gi = 0; gi < numGain; ++gi)
-                            table[b][sw][fi][gi] = design (kindFor (b, sw), freqTable (b)[fi], gainTable()[gi], sw, sr);
+                        {
+                            const double g = gainTable()[gi];
+                            table[b][v][fi][gi] = design (k, freqTable (b)[fi], (cut && ! filter) ? -g : g, sw, sr);
+                        }
+                }
             if (! stopFlag.load()) tableReady.store (true);
         });
-        for (auto& c : bands) for (auto& b : c) b.reset();
+        for (auto& c : par) for (auto& b : c) b.reset();
+        for (auto& c : ser) for (auto& b : c) b.reset();
         for (auto& w : warm) w.prepare (fs);
         for (auto& s : soloF) s.reset();
         gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1; mixS = 1;
@@ -483,13 +495,18 @@ public:
     float levelIn (int c) const { return (float) meterIn[c]; }
     float levelOut (int c) const { return (float) meterOut[c]; }
 
-    // band response for a channel, for tests
+    // overall response of a channel (parallel boosts, then series cuts/filters), for tests
     double responseDb (int channel, double f) const
     {
-        double db = 0;
+        const std::complex<double> z = std::polar (1.0, -2 * pi * f / fs);
+        auto H = [&] (const Coeffs& c) { return (c.b0 + c.b1 * z + c.b2 * z * z) / (1.0 + c.a1 * z + c.a2 * z * z); };
+        std::complex<double> hp = 1.0, hs = 1.0;
         for (int b = 0; b < numBands; ++b)
-            if (bands[channel][b].active) db += bands[channel][b].cur.c.magDb (f, fs);
-        return db;
+        {
+            if (par[channel][b].active) hp += H (par[channel][b].cur.c) - 1.0;
+            if (ser[channel][b].active) hs *= H (ser[channel][b].cur.c);
+        }
+        return 20 * std::log10 (std::abs (hp * hs));
     }
 
     static Kind kindFor (int band, bool sw)
@@ -511,11 +528,19 @@ public:
 
             if (useMs && stereo) { a = 0.5 * (inL + inR); b = 0.5 * (inL - inR); }
 
+            // boosts are summed in parallel (overlapping bands add in amplitude, like the
+            // parallel active band-passes of the reference unit) ...
             double wa = a, wb = b;
             for (int k = 0; k < numBands; ++k)
             {
-                if (! bands[0][k].idle()) wa = bands[0][k].tick (wa);
-                if (stereo && ! bands[1][k].idle()) wb = bands[1][k].tick (wb);
+                if (! par[0][k].idle()) wa += par[0][k].tick (a) - a;
+                if (stereo && ! par[1][k].idle()) wb += par[1][k].tick (b) - b;
+            }
+            // ... cuts and the resonant filters run in series (exact mirror of the boost, deep cuts stay deep)
+            for (int k = 0; k < numBands; ++k)
+            {
+                if (! ser[0][k].idle()) wa = ser[0][k].tick (wa);
+                if (stereo && ! ser[1][k].idle()) wb = ser[1][k].tick (wb);
             }
             if (p.solo >= 0)
             {
@@ -584,28 +609,42 @@ private:
         if (q.ms != useMs)
         {
             useMs = q.ms;
-            for (auto& c : bands) for (auto& b : c) b.reset();
+            for (auto& c : par) for (auto& b : c) b.reset();
+            for (auto& c : ser) for (auto& b : c) b.reset();
         }
         for (int c = 0; c < 2; ++c)
         {
             const auto& cp = q.link ? q.ch[0] : q.ch[c];
             for (int b = 0; b < numBands; ++b)
             {
-                const double g = gainTable()[std::clamp (cp.gain[b], 0, numGain - 1)];
-                const double f = freqTable (b)[std::clamp (cp.freq[b], 0, numFreq - 1)];
+                const int gi = std::clamp (cp.gain[b], 0, numGain - 1), fi = std::clamp (cp.freq[b], 0, numFreq - 1);
+                const double f = freqTable (b)[fi];
                 const Kind k = kindFor (b, cp.sw[b]);
-                const bool needs = cp.in[b] && (k == Kind::lowCut || k == Kind::highCut || g != 0);
+                const bool filter = (k == Kind::lowCut || k == Kind::highCut);
+                const bool cut = cp.cut[b] && ! filter;
+                const double g = cut ? -gainTable()[gi] : gainTable()[gi];
+                const bool needs = cp.in[b] && (filter || g != 0);
                 Coeffs co {};
                 if (needs)
                 {
-                    if (tableReady.load()) co = table[b][cp.sw[b] ? 1 : 0][std::clamp (cp.freq[b], 0, numFreq - 1)][std::clamp (cp.gain[b], 0, numGain - 1)];
+                    if (tableReady.load()) co = table[b][(cp.sw[b] ? 1 : 0) + (cp.cut[b] ? 2 : 0)][fi][gi];
                     else co = fastDesign (k, f, g, cp.sw[b]);
                 }
-                const bool on = needs && ! co.isIdentity();
                 if (! finite (co) || ! stable (co)) co = Coeffs {};   // safety net: never let a bad section reach the audio
-                const bool onSafe = on && ! co.isIdentity();
-                if (first) { bands[c][b].cur.c = onSafe ? co : Coeffs {}; bands[c][b].active = onSafe; bands[c][b].fadeLeft = 0; }
-                else bands[c][b].setTarget (co, onSafe);
+                const bool on = needs && ! co.isIdentity();
+                const bool inSeries = filter || cut;
+                auto& toOn = inSeries ? ser[c][b] : par[c][b];
+                auto& toOff = inSeries ? par[c][b] : ser[c][b];
+                if (first)
+                {
+                    toOn.cur.c = on ? co : Coeffs {}; toOn.active = on; toOn.fadeLeft = 0;
+                    toOff.cur.c = Coeffs {}; toOff.active = false; toOff.fadeLeft = 0;
+                }
+                else
+                {
+                    toOn.setTarget (co, on);
+                    toOff.setTarget (Coeffs {}, false);   // fades out when the band changes side
+                }
             }
         }
         // solo: band-pass listen around the soloed band
@@ -640,13 +679,13 @@ private:
     }
     void stopWorker() { stopFlag.store (true); if (worker.joinable()) worker.join(); stopFlag.store (false); }
 
-    Coeffs table[numBands][2][numFreq][numGain];
+    Coeffs table[numBands][4][numFreq][numGain];
     std::thread worker;
     std::atomic<bool> tableReady { false }, stopFlag { false };
 
     double fs = 48000;
     Params p;
-    Band bands[2][numBands];
+    Band par[2][numBands], ser[2][numBands];
     Biquad soloF[2];
     Warm warm[2];
     bool useMs = false, first = true;

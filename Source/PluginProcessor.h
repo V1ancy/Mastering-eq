@@ -9,6 +9,7 @@ inline juce::String gain (int c, int b) { return "g" + juce::String (c) + juce::
 inline juce::String freq (int c, int b) { return "f" + juce::String (c) + juce::String (b); }
 inline juce::String in (int c, int b)   { return "in" + juce::String (c) + juce::String (b); }
 inline juce::String sw (int c, int b)   { return "sw" + juce::String (c) + juce::String (b); }
+inline juce::String cut (int c, int b)  { return "cut" + juce::String (c) + juce::String (b); }
 }
 
 class DvianceEqProcessor : public juce::AudioProcessor

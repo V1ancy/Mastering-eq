@@ -72,8 +72,8 @@ private:
 
     StepKnob gainKnob[2][deq::numBands], freqKnob[2][deq::numBands];
     std::unique_ptr<SliderAtt> gainAtt[2][deq::numBands], freqAtt[2][deq::numBands];
-    std::unique_ptr<LedButton> inBtn[2][deq::numBands], swBtn[2][deq::numBands], soloBtn[2][deq::numBands];
-    std::unique_ptr<ButtonAtt> inAtt[2][deq::numBands], swAtt[2][deq::numBands];
+    std::unique_ptr<LedButton> inBtn[2][deq::numBands], cutBtn[2][deq::numBands], swBtn[2][deq::numBands], soloBtn[2][deq::numBands];
+    std::unique_ptr<ButtonAtt> inAtt[2][deq::numBands], cutAtt[2][deq::numBands], swAtt[2][deq::numBands];
 
     StepKnob outKnob, mixKnob;
     std::unique_ptr<SliderAtt> outAtt, mixAtt;

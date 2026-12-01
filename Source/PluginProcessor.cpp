@@ -31,11 +31,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout DvianceEqProcessor::createLa
             StringArray freqs;
             for (int i = 0; i < deq::numFreq; ++i) freqs.add (String::fromUTF8 (deq::freqLabelLong (deq::freqTable (b)[i]).c_str()));
             const String n = String (chanName[c]) + " " + bandName[b];
-            const String swName = (b == 0 || b == 4) ? " Cut" : " Narrow";
+            const String swName = (b == 0 || b == 4) ? " Filter" : " Narrow";
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::gain (c, b), 1 }, n + " Gain", gains, deq::gainZero));
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::freq (c, b), 1 }, n + " Freq", freqs, deq::freqDefault[b]));
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::in (c, b), 1 }, n + " In", true));
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::sw (c, b), 1 }, n + swName, false));
+            layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::cut (c, b), 1 }, n + " Cut", false));
         }
 
     auto db = AudioParameterFloatAttributes().withLabel ("dB");
@@ -63,6 +64,7 @@ void DvianceEqProcessor::updateEngineParams()
             p.ch[c].freq[b] = (int) v (ids::freq (c, b));
             p.ch[c].in[b] = v (ids::in (c, b)) > 0.5f;
             p.ch[c].sw[b] = v (ids::sw (c, b)) > 0.5f;
+            p.ch[c].cut[b] = v (ids::cut (c, b)) > 0.5f;
         }
     p.link = v ("link") > 0.5f;
     p.ms = v ("ms") > 0.5f;
@@ -145,20 +147,21 @@ void DvianceEqProcessor::applyPreset (int index)
             ranged->endChangeGesture();
         }
 
-    // gain index: 11 = 0 dB, 12 = +0.5, 13 = +1, 14 = +1.5, 15 = +2, 16 = +3 ... 10 = -0.5, 9 = -1, 8 = -1.5, 7 = -2, 6 = -3
-    auto band = [&] (int b, int gainIdx, int freqIdx, bool sw = false)
+    // gain index: 0 = 0 dB, 1 = 0.5, 2 = 1, 3 = 1.5, 4 = 2, 6 = 3 ... 14 = 7, 15 = 8 ... 22 = 15
+    auto band = [&] (int b, int gainIdx, int freqIdx, bool cut = false, bool sw = false)
     {
         set (ids::gain (0, b), (float) gainIdx); set (ids::freq (0, b), (float) freqIdx);
+        if (cut) set (ids::cut (0, b), 1);
         if (sw) set (ids::sw (0, b), 1);
     };
     switch (index)
     {
-        case 1: band (4, 14, 8); band (0, 12, 2); band (2, 10, 6); break;                 // air +1.5 @20k, +0.5 @30 Hz, -0.5 @1k
-        case 2: band (0, 13, 5); band (3, 13, 4); band (2, 10, 3); set ("warm", 1); break; // bus: lows +1 @60, top +1 @3k, -0.5 @400, warm
-        case 3: band (1, 9, 6); band (3, 15, 6); band (4, 14, 5); band (0, 11, 3, true); break; // voice: -1 @150, +2 @5k, air, cut 40 Hz
-        case 4: band (0, 15, 4); band (1, 9, 7); break;                                    // low shelf +2 @50, -1 @200
-        case 5: band (0, 11, 2, true); break;                                              // clean low cut 30 Hz
-        case 6: band (1, 7, 8, true); band (2, 9, 3); break;                               // narrow -2 @250, -1 @400
+        case 1: band (4, 3, 8); band (0, 1, 2); band (2, 1, 6, true); break;                    // air +1.5 @20k, +0.5 @30 Hz, -0.5 @1k
+        case 2: band (0, 2, 5); band (3, 2, 4); band (2, 1, 3, true); set ("warm", 1); break;   // bus: +1 @60, +1 @3k, -0.5 @400, warm
+        case 3: band (1, 2, 6, true); band (3, 4, 6); band (4, 3, 5); band (0, 0, 3, false, true); break; // voice: -1 @150, +2 @5k, +1.5 @12k, low cut 40 Hz
+        case 4: band (0, 4, 4); band (1, 2, 7, true); break;                                    // +2 @50, -1 @200
+        case 5: band (0, 0, 2, false, true); break;                                             // clean low cut 30 Hz
+        case 6: band (1, 4, 8, true, true); band (2, 2, 3, true); break;                        // narrow -2 @250, -1 @400
         default: break;
     }
 }

@@ -8,7 +8,7 @@ constexpr float panY0 = 64.0f, panY1 = 446.0f, panYm = (panY0 + panY1) * 0.5f;
 constexpr float colW = 126.4f, gainY = 186.0f, btnY = 254.0f, freqY = 342.0f;
 const float colX0[2] = { 58.0f, 910.0f };
 const char* bandTitle[deq::numBands] = { "LOW", "BOTTOM", "MIDDLE", "TOP", "HIGH" };
-const int gainLabelSteps[] = { 0, 3, 5, 7, 9, 11, 13, 15, 17, 19, 22 };
+const int gainLabelSteps[] = { 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22 };
 
 String utf (const std::string& s) { return String::fromUTF8 (s.c_str()); }
 }
@@ -170,15 +170,16 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
         {
             auto& gk = gainKnob[c][b];
             gk.steps = deq::numGain;
-            for (int s : gainLabelSteps) gk.labels.push_back ({ s, utf (deq::gainLabel (deq::gainTable()[s])) });
+            for (int s : gainLabelSteps) gk.labels.push_back ({ s, String ((int) deq::gainTable()[s]) });
             gk.readout = [this, c, b]
             {
                 const int src = srcChannel (c);
                 const int gi = (int) param (ids::gain (src, b));
                 const double g = deq::gainTable()[jlimit (0, deq::numGain - 1, gi)];
-                const bool cut = (b == 0 || b == 4) && param (ids::sw (src, b)) > 0.5f;
-                if (cut) return std::make_pair (g <= 0 ? String::fromUTF8 ("Réso") : utf (deq::gainLabel (g)), String (g <= 0 ? "douce" : "dB réso"));
-                return std::make_pair (utf (deq::gainLabel (g)), String ("dB"));
+                const bool filter = (b == 0 || b == 4) && param (ids::sw (src, b)) > 0.5f;
+                const bool cut = param (ids::cut (src, b)) > 0.5f;
+                if (filter) return std::make_pair (g == 0 ? String::fromUTF8 ("Réso") : utf (deq::gainLabel (g)), String (g == 0 ? "0" : "dB réso"));
+                return std::make_pair (utf (deq::gainLabel (cut ? -g : g)), String ("dB"));
             };
             addAndMakeVisible (gk);
             gk.setDoubleClickReturnValue (true, deq::gainZero);
@@ -198,10 +199,12 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
             fk.setDoubleClickReturnValue (true, deq::freqDefault[b]);
 
             inBtn[c][b] = std::make_unique<LedButton> ("IN", ui::ledWhite);
-            swBtn[c][b] = std::make_unique<LedButton> ((b == 0 || b == 4) ? "CUT" : "NARROW", ui::ledRed);
+            cutBtn[c][b] = std::make_unique<LedButton> ("CUT", ui::ledRed);
+            swBtn[c][b] = std::make_unique<LedButton> ((b == 0 || b == 4) ? "FILTER" : "NARROW", ui::ledRed);
             soloBtn[c][b] = std::make_unique<LedButton> ("S", ui::ledAmber);
-            for (auto* bt : { inBtn[c][b].get(), swBtn[c][b].get(), soloBtn[c][b].get() }) addAndMakeVisible (*bt);
+            for (auto* bt : { inBtn[c][b].get(), cutBtn[c][b].get(), swBtn[c][b].get(), soloBtn[c][b].get() }) addAndMakeVisible (*bt);
             swBtn[c][b]->onStateChange = [&gk] { gk.repaint(); };
+            cutBtn[c][b]->onStateChange = [&gk] { gk.repaint(); };
             soloBtn[c][b]->setClickingTogglesState (false);
             soloBtn[c][b]->onClick = [this, b]
             {
@@ -211,11 +214,12 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
 
             const String bn = String::fromUTF8 (bandTitle[b]);
             const bool outer = (b == 0 || b == 4);
-            setTip (gk, outer ? String::fromUTF8 ("Gain du shelf, 23 crans fins autour de 0. En mode Cut, ce potard règle la résonance du filtre (pic à la fréquence de coupure).")
-                              : String::fromUTF8 ("Gain de la cloche, 23 crans : 0,5 dB près de 0, plus larges vers ±15 dB. La cloche se resserre quand le gain monte."));
+            setTip (gk, outer ? String::fromUTF8 ("Gain du shelf de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. En mode Filter, ce potard règle la résonance du filtre.")
+                              : String::fromUTF8 ("Gain de la cloche de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. La cloche se resserre quand le gain monte."));
             setTip (fk, String::fromUTF8 ("Fréquence de la bande ") + bn + String::fromUTF8 (" : 11 positions choisies parmi les valeurs les plus utilisées."));
             setTip (*inBtn[c][b], String::fromUTF8 ("Active ou bypasse la bande ") + bn + ".");
-            setTip (*swBtn[c][b], outer ? String::fromUTF8 ("Cut : transforme le shelf en filtre coupe-") + (b == 0 ? "bas" : "haut") + String::fromUTF8 (" résonant.")
+            setTip (*cutBtn[c][b], String::fromUTF8 ("Cut : la bande atténue au lieu d'amplifier, en miroir exact. Les boosts s'additionnent en parallèle, les cuts passent en série."));
+            setTip (*swBtn[c][b], outer ? String::fromUTF8 ("Filter : transforme le shelf en filtre coupe-") + (b == 0 ? "bas" : "haut") + String::fromUTF8 (" résonant.")
                                         : String::fromUTF8 ("Narrow : cloche plus serrée pour une correction ciblée."));
             setTip (*soloBtn[c][b], String::fromUTF8 ("Écoute seule la zone de fréquences de la bande ") + bn + ".");
         }
@@ -287,7 +291,7 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
         // unlinking: the right channel starts from the shared settings
         if (param ("link") < 0.5f)
             for (int b = 0; b < deq::numBands; ++b)
-                for (auto f : { &ids::gain, &ids::freq, &ids::in, &ids::sw })
+                for (auto f : { &ids::gain, &ids::freq, &ids::in, &ids::sw, &ids::cut })
                     setParam ((*f) (1, b), proc.apvts.getParameter ((*f) (0, b))->convertFrom0to1 (proc.apvts.getParameter ((*f) (0, b))->getValue()));
     };
     lastLink = param ("link") > 0.5f;
@@ -313,7 +317,8 @@ void DvianceEqView::attachChannels()
         for (int b = 0; b < deq::numBands; ++b)
         {
             const int src = srcChannel (c);
-            gainAtt[c][b].reset(); freqAtt[c][b].reset(); inAtt[c][b].reset(); swAtt[c][b].reset();
+            gainAtt[c][b].reset(); freqAtt[c][b].reset(); inAtt[c][b].reset(); swAtt[c][b].reset(); cutAtt[c][b].reset();
+            cutAtt[c][b] = std::make_unique<ButtonAtt> (proc.apvts, ids::cut (src, b), *cutBtn[c][b]);
             gainAtt[c][b] = std::make_unique<SliderAtt> (proc.apvts, ids::gain (src, b), gainKnob[c][b]);
             freqAtt[c][b] = std::make_unique<SliderAtt> (proc.apvts, ids::freq (src, b), freqKnob[c][b]);
             inAtt[c][b] = std::make_unique<ButtonAtt> (proc.apvts, ids::in (src, b), *inBtn[c][b]);
@@ -352,11 +357,11 @@ void DvianceEqView::resized()
             const float cx = bandX (c, b);
             gainKnob[c][b].setBounds (Rectangle<int> (124, 124).withCentre ({ (int) cx, (int) gainY }));
             freqKnob[c][b].setBounds (Rectangle<int> (124, 124).withCentre ({ (int) cx, (int) freqY }));
-            const int bw = 44, bh = 42;
-            const int top = (int) btnY - 14;
-            inBtn[c][b]->setBounds ((int) (cx - 33) - bw / 2, top, bw, bh);
-            swBtn[c][b]->setBounds ((int) cx - bw / 2, top, bw, bh);
-            soloBtn[c][b]->setBounds ((int) (cx + 33) - bw / 2, top, bw, bh);
+            const int bh = 42, top = (int) btnY - 14;
+            inBtn[c][b]->setBounds ((int) (cx - 46) - 15, top, 30, bh);
+            cutBtn[c][b]->setBounds ((int) (cx - 16) - 15, top, 30, bh);
+            swBtn[c][b]->setBounds ((int) (cx + 14) - 20, top, 40, bh);
+            soloBtn[c][b]->setBounds ((int) (cx + 46) - 12, top, 24, bh);
         }
 
     outKnob.setBounds (Rectangle<int> (92, 92).withCentre ({ 760, 216 }));

@@ -1,8 +1,12 @@
 # DVIANCE EQ
 
 EQ musical à crans, deux canaux (L/R ou M/S), inspiré des EQ de mastering hardware.
-Cinq bandes par canal : Low (shelf ou coupe-bas résonant), Bottom, Middle, Top (cloches à Q proportionnel au gain,
-bouton Narrow), High (shelf ou coupe-haut résonant). Gain sur 23 crans fins autour de 0, fréquences sur 11 positions.
+Cinq bandes par canal : Low (shelf ou coupe-bas résonant via Filter), Bottom, Middle, Top (cloches à Q proportionnel au gain,
+bouton Narrow), High (shelf ou coupe-haut résonant via Filter). Gain de 0 à 15 dB sur 23 crans (0,5 dB jusqu'à 7 dB, puis 1 dB),
+bouton Cut par bande, fréquences sur 11 positions.
+Topologie : les bandes en boost sont additionnées en parallèle (comme les passe-bandes actifs en parallèle du museq :
+deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut et les filtres passent en série,
+en miroir exact du boost.
 Warm (interrupteur) : étage de sortie suréchantillonné x4, limitation de slew et harmoniques classe A.
 Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Mix, Link, bypass par bande, solo, A/B.
 
