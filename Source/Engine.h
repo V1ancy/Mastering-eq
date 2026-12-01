@@ -148,9 +148,10 @@ inline Coeffs matchAnalog (const Analog& h, double fs, double wm)
     const double sB0 = std::sqrt (std::max (0.0, B0)), sB1 = std::sqrt (std::max (0.0, B1));
     const double W = 0.5 * (sB0 + sB1);
     B2 = std::max (B2, -W * W);                        // keep the factorisation real
-    c.b0 = 0.5 * (W + std::sqrt (W * W + B2));
+    const double rt = std::sqrt (std::max (0.0, W * W + B2));
+    c.b0 = 0.5 * (W + rt);
     c.b1 = 0.5 * (sB0 - sB1);
-    c.b2 = c.b0 != 0 ? -B2 / (4 * c.b0) : 0;
+    c.b2 = 0.5 * (W - rt);   // keeps b0 + b2 = W exactly: zeros at DC / Nyquist stay exact
     return c;
 }
 
@@ -237,12 +238,17 @@ inline Coeffs fitSearch (const Analog& h, double fs, double fmax, const Coeffs& 
             if (std::abs (D) < 1e-300) return;
             double B[3];
             for (int k = 0; k < 3; ++k) { double m2[3][3]; for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) m2[a][b] = (b == k) ? v[a] : M[a][b]; B[k] = det3 (m2) / D; }
+            const double tol = 1e-7 * (std::abs (B[0]) + std::abs (B[1]) + std::abs (B[2]));
+            if (B[0] < 0 && B[0] > -tol) B[0] = 0;   // high-pass targets have B0 = 0: keep rounding noise from rejecting them
+            if (B[1] < 0 && B[1] > -tol) B[1] = 0;
             if (B[0] < 0 || B[1] < 0) return;
             const double sB0 = std::sqrt (B[0]), sB1 = std::sqrt (B[1]), W = 0.5 * (sB0 + sB1);
-            if (W * W + B[2] < 0) return;
-            c.b0 = 0.5 * (W + std::sqrt (W * W + B[2]));
+            if (W * W + B[2] < -tol) return;
+            B[2] = std::max (B[2], -W * W);
+            const double rt = std::sqrt (std::max (0.0, W * W + B[2]));
+            c.b0 = 0.5 * (W + rt);
             c.b1 = 0.5 * (sB0 - sB1);
-            c.b2 = c.b0 != 0 ? -B[2] / (4 * c.b0) : 0;
+            c.b2 = 0.5 * (W - rt);
             const double e = fitError (c, h, fs, fmax);
             if (e < bestErr) { bestErr = e; best = c; }
     };
@@ -271,6 +277,7 @@ inline Coeffs invert (const Coeffs& c)
     r.a1 = c.b1 / c.b0; r.a2 = c.b2 / c.b0;
     return r;
 }
+inline bool finite (const Coeffs& c) { return std::isfinite (c.b0) && std::isfinite (c.b1) && std::isfinite (c.b2) && std::isfinite (c.a1) && std::isfinite (c.a2); }
 inline bool stable (const Coeffs& c) { return std::abs (c.a2) < 0.99999 && std::abs (c.a1) < 1 + c.a2 - 1e-9; }
 
 // full design: matched-z first, least-squares search when it misses by more than 0.25 dB.
@@ -595,8 +602,10 @@ private:
                     else co = fastDesign (k, f, g, cp.sw[b]);
                 }
                 const bool on = needs && ! co.isIdentity();
-                if (first) { bands[c][b].cur.c = on ? co : Coeffs {}; bands[c][b].active = on; bands[c][b].fadeLeft = 0; }
-                else bands[c][b].setTarget (co, on);
+                if (! finite (co) || ! stable (co)) co = Coeffs {};   // safety net: never let a bad section reach the audio
+                const bool onSafe = on && ! co.isIdentity();
+                if (first) { bands[c][b].cur.c = onSafe ? co : Coeffs {}; bands[c][b].active = onSafe; bands[c][b].fadeLeft = 0; }
+                else bands[c][b].setTarget (co, onSafe);
             }
         }
         // solo: band-pass listen around the soloed band
