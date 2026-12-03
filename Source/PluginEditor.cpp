@@ -73,6 +73,55 @@ void StepKnob::paint (Graphics& g)
     }
 }
 
+// ============================================================ TiltBar
+TiltBar::TiltBar()
+{
+    setSliderStyle (LinearHorizontal);
+    setTextBoxStyle (NoTextBox, true, 0, 0);
+    setVelocityBasedMode (false);
+    setSliderSnapsToMousePosition (false);
+    setMouseDragSensitivity (220);
+}
+
+void TiltBar::paint (Graphics& g)
+{
+    const float h = (float) getHeight(), cy = h * 0.5f;
+    const float x0 = textW + 10.0f, x1 = (float) getWidth() - 10.0f;
+    const int steps = (int) std::round (getMaximum() - getMinimum()) + 1;
+
+    // name + value, engraved
+    g.setFont (ui::font (9.0f, 3, 0.25f));
+    ui::engraved (g, "TILT", { 0, cy - 7, 32, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
+    g.setFont (ui::font (10.5f, 2));
+    ui::engraved (g, readout ? readout() : String(), { 34, cy - 7, textW - 34, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
+
+    // ticks above and below the slot, centre (0 dB) longer
+    for (int k = 0; k < steps; ++k)
+    {
+        const float x = x0 + (x1 - x0) * (float) k / (float) (steps - 1);
+        const bool centre = k == steps / 2, major = (k % 4) == 0;
+        const float len = centre ? 7.0f : (major ? 5.0f : 3.0f);
+        g.setColour (ui::engraveSoft.withAlpha (centre ? 0.95f : 0.7f));
+        g.drawLine (x, cy - 5 - len, x, cy - 5, centre ? 1.4f : 1.0f);
+        g.drawLine (x, cy + 5, x, cy + 5 + len, centre ? 1.4f : 1.0f);
+    }
+    // recessed slot
+    const Rectangle<float> slot (x0 - 4, cy - 2.5f, x1 - x0 + 8, 5.0f);
+    g.setColour (Colours::white.withAlpha (0.55f)); g.fillRoundedRectangle (slot.translated (0, 1.0f), 2.5f);
+    g.setColour (Colour (0xff2a2b2e)); g.fillRoundedRectangle (slot, 2.5f);
+
+    // silver thumb
+    const float pos = (float) valueToProportionOfLength (getValue());
+    const float tx = x0 + (x1 - x0) * pos;
+    const Rectangle<float> th (tx - 6.0f, cy - 9.0f, 12.0f, 18.0f);
+    DropShadow (Colours::black.withAlpha (0.4f), 4, { 0, 2 }).drawForRectangle (g, th.toNearestInt());
+    ColourGradient sg (ui::capTop, th.getX(), th.getY(), ui::capBot, th.getX(), th.getBottom(), false);
+    sg.addColour (0.5, ui::capMid);
+    g.setGradientFill (sg); g.fillRoundedRectangle (th, 2.5f);
+    g.setColour (Colour (0xff5c5f65)); g.drawRoundedRectangle (th, 2.5f, 1.0f);
+    g.setColour (Colour (0xff2a2c30)); g.drawLine (tx, th.getY() + 4, tx, th.getBottom() - 4, 1.2f);
+}
+
 // ============================================================ LedButton
 LedButton::LedButton (const String& label, Colour l, bool panel) : ToggleButton (label), led (l), onPanel (panel)
 {
@@ -242,6 +291,18 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
     setTip (outKnob, String::fromUTF8 ("Niveau de sortie, par pas de 0,5 dB."));
     setTip (mixKnob, String::fromUTF8 ("Dosage entre le signal d'origine et le signal égalisé."));
 
+    // tilt bar (header)
+    tiltBar.readout = [this]
+    {
+        const double t = deq::tiltDb ((int) param ("tilt"));
+        return utf (deq::gainLabel (t)) + (t == 0 ? String() : String (" dB"));
+    };
+    addAndMakeVisible (tiltBar);
+    tiltAtt = std::make_unique<SliderAtt> (proc.apvts, "tilt", tiltBar);
+    tiltBar.setDoubleClickReturnValue (true, deq::tiltZero);
+    tiltBar.onValueChange = [this] { tiltBar.repaint(); };
+    setTip (tiltBar, String::fromUTF8 ("Tilt à pente linéaire : à droite plus clair, à gauche plus chaud, par pas de 0,5 dB (+6 = environ 1 dB/octave). Pas de pivot à choisir, la courbe revient à plat sous 40 Hz et au-dessus de 16 kHz. Passe par le Warm."));
+
     for (auto* b : { &warmBtn, &msBtn, &linkBtn, &matchBtn }) addAndMakeVisible (*b);
     warmAtt = std::make_unique<ButtonAtt> (proc.apvts, "warm", warmBtn);
     msAtt = std::make_unique<ButtonAtt> (proc.apvts, "ms", msBtn);
@@ -371,6 +432,9 @@ void DvianceEqView::resized()
     msBtn.setBounds (840 - bw / 2, 272, bw, bh);
     linkBtn.setBounds (760 - bw / 2, 322, bw, bh);
     matchBtn.setBounds (840 - bw / 2, 322, bw, bh);
+
+    // tilt bar centred over the capsule
+    tiltBar.setBounds (560, 14, 480, 34);
 
     presetBox.setBounds (40, 18, 170, 26);
     abBtn[0].setBounds (216, 18, 34, 26);

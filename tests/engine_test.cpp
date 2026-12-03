@@ -136,6 +136,35 @@ int main()
         CHECK (std::abs (db - both) < 0.1, "parallel measured %.2f vs %.2f", db, both);
     }
 
+    // 6c. tilt bar (linear slope): close to constant dB/oct in the core, back to flat at both ends,
+    //     +6 = about 1 dB/oct, at 44.1 / 48 / 96 kHz; neutral tilt stays bit transparent (checked in 5)
+    for (double fs : { 44100.0, 48000.0, 96000.0 })
+        for (int ti : { tiltZero + 2, tiltZero + 6, tiltZero + 12 })
+        {
+            Engine e; Params p; p.tilt = ti;
+            e.prepare (fs); e.waitForTable(); e.setParams (p);
+            const double T = tiltDb (ti);
+            const double lo = e.responseDb (0, 20), hi = e.responseDb (0, std::min (20000.0, 0.45 * fs));
+            // slope by octave between 250 Hz and 4 kHz: should stay close to its mean
+            double smin = 1e9, smax = -1e9;
+            for (double f = 250; f < 4000; f *= 2) { const double d = e.responseDb (0, 2 * f) - e.responseDb (0, f); smin = std::min (smin, d); smax = std::max (smax, d); }
+            const double slope = (e.responseDb (0, 4000) - e.responseDb (0, 250)) / 4.0;
+            if (fs == 48000.0)
+                std::printf ("tilt %+.1f: 20 Hz %+.2f | 100 Hz %+.2f | 900 Hz %+.2f | 6 kHz %+.2f | 20 kHz %+.2f | slope %.2f dB/oct (%.2f..%.2f)\n",
+                             T, lo, e.responseDb (0, 100), e.responseDb (0, 900), e.responseDb (0, 6000), hi, slope, smin, smax);
+            CHECK (std::abs (lo) < 0.1 * std::abs (T), "tilt low edge not flat %.2f (fs %.0f T %.1f)", lo, fs, T);
+            CHECK (std::abs (hi) < 0.15 * std::abs (T) + 0.1, "tilt high edge not flat %.2f (fs %.0f T %.1f)", hi, fs, T);
+            CHECK (std::abs (slope - T / 6.0) < 0.06 * std::abs (T), "tilt slope %.2f for T %.1f", slope, T);
+            CHECK (smax - smin < 0.06 * std::abs (T) + 0.02, "tilt slope not linear %.2f..%.2f (fs %.0f T %.1f)", smin, smax, fs, T);
+        }
+    {
+        // the opposite tilt is the mirror image
+        Engine a, b; Params pa, pb; pa.tilt = tiltZero + 4; pb.tilt = tiltZero - 4;
+        a.prepare (48000); b.prepare (48000); a.waitForTable(); b.waitForTable(); a.setParams (pa); b.setParams (pb);
+        double worst = 0; for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (a.responseDb (0, f) + b.responseDb (0, f)));
+        CHECK (worst < 0.05, "tilt mirror %.3f", worst);
+    }
+
     // 7. Warm: transparent-ish at low level / low frequency, THD rises with level and frequency, no aliasing blow-up
     {
         auto thd = [] (double level, double f, double fs)

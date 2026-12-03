@@ -1,7 +1,7 @@
 // DVIANCE EQ - DSP engine (no JUCE dependency, testable on its own).
 //
 // Five stepped bands per channel (Low shelf/cut, Bottom, Middle, Top bells, High shelf/cut),
-// two channels (L/R or M/S), optional Warm output stage (slew limiting + gentle class-A
+// two channels (L/R or M/S), a linear tilt bar with flat edges, optional Warm output stage (slew limiting + gentle class-A
 // harmonics, 4x oversampled), gain match, output and mix.
 //
 // Filters: analog prototypes turned into digital biquads by magnitude matching
@@ -24,6 +24,7 @@
 namespace deq
 {
 constexpr int numBands = 5, numGain = 23, numFreq = 11;
+constexpr int numTilt = 25, tiltZero = 12, numTiltSec = 10;
 constexpr double pi = 3.14159265358979323846;
 
 // stepped tables
@@ -48,6 +49,23 @@ inline const double* freqTable (int band)
     return t[band];
 }
 constexpr int freqDefault[numBands] = { 5, 5, 6, 6, 6 };
+
+// Tilt bar, linear slope (after the Gyraf G23-S idea): instead of two shelves around a pivot, the
+// slope is close to constant in dB/octave between ~100 Hz and ~8 kHz, so the phase shift is
+// spread over the whole band and no pivot has to be chosen. It is built from ten very gentle
+// high shelves, one per octave (30 Hz .. 15 kHz), weighted by a regularised least-squares fit;
+// the outer shelves bring the curve back to flat below ~40 Hz and above ~16 kHz, so the sub and
+// the extreme top stay untouched. Setting: -6 .. +6 dB in 0.5 dB steps (+ = brighter);
+// +6 = about 1 dB/oct (about +-2.4 dB at the turns, 0 dB at both ends), centre near 900 Hz.
+inline double tiltDb (int i) { return (i - tiltZero) * 0.5; }
+constexpr double tiltShelfQ = 0.7;
+inline const double* tiltFreqs() { static const double t[numTiltSec] = { 30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360 }; return t; }
+inline const double* tiltWeights()
+{
+    static const double t[numTiltSec] = { -0.022415, -0.396495, -0.046053, 0.235204, 0.177676,
+                                           0.134551, 0.186276, 0.234304, -0.101806, -0.520281 };
+    return t;
+}
 
 // "60", "1k5", "16k" (scale labels) ; long form adds the unit
 inline std::string freqLabel (double f)
@@ -174,15 +192,15 @@ inline double cutQ (double gainDb)
     return std::max (0.7071, std::pow (10.0, gainDb / 20.0) * 0.8);
 }
 
-inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow)
+inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double shelfQ = 0.62)
 {
     const double w = 2 * pi * f0;
     const double A = std::pow (10.0, gainDb / 40.0), sA = std::sqrt (A);
     switch (k)
     {
         case Kind::bell:      { const double Q = bellQ (gainDb, narrow); return { 1, A * w / Q, w * w, 1, w / (A * Q), w * w }; }
-        case Kind::lowShelf:  { const double Q = 0.62; return { A, A * sA / Q * w, A * A * w * w, A, sA / Q * w, w * w }; }
-        case Kind::highShelf: { const double Q = 0.62; return { A * A, A * sA / Q * w, A * w * w, 1, sA / Q * w, A * w * w }; }
+        case Kind::lowShelf:  { const double Q = shelfQ; return { A, A * sA / Q * w, A * A * w * w, A, sA / Q * w, w * w }; }
+        case Kind::highShelf: { const double Q = shelfQ; return { A * A, A * sA / Q * w, A * w * w, 1, sA / Q * w, A * w * w }; }
         case Kind::lowCut:    return { 1, 0, 0, 1, w / cutQ (gainDb), w * w };
         case Kind::highCut:   return { 0, 0, w * w, 1, w / cutQ (gainDb), w * w };
     }
@@ -284,7 +302,7 @@ inline bool stable (const Coeffs& c) { return std::abs (c.a2) < 0.99999 && std::
 
 // full design: matched-z first, least-squares search when it misses by more than 0.25 dB.
 // Cuts of bells and shelves are the exact inverse of the matching boost (perfect mirror).
-inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs)
+inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs, double shelfQ = 0.62)
 {
     const double nyq = 0.5 * fs;
     if ((k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && gainDb == 0) return {};
@@ -293,7 +311,7 @@ inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs)
     const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && gainDb < 0;
     const double g = mirror ? -gainDb : gainDb;
     // the proportional Q follows |gain|, so the boost prototype with the same Q is the exact mirror
-    const Analog h = analogFor (k, f0, g, narrow);
+    const Analog h = analogFor (k, f0, g, narrow, shelfQ);
     const double fmax = std::min (20000.0, 0.45 * fs);
     Coeffs c = matchAnalog (h, fs, 2 * pi * std::min (f0, 0.42 * fs));
     if (fitError (c, h, fs, fmax) > 0.25) c = fitSearch (h, fs, fmax, c);
@@ -301,7 +319,7 @@ inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs)
     {
         const Coeffs inv = invert (c);
         if (stable (inv)) return inv;
-        return matchAnalog (analogFor (k, f0, gainDb, narrow), fs, 2 * pi * std::min (f0, 0.42 * fs));
+        return matchAnalog (analogFor (k, f0, gainDb, narrow, shelfQ), fs, 2 * pi * std::min (f0, 0.42 * fs));
     }
     return c;
 }
@@ -442,6 +460,7 @@ struct Params
     ChannelParams ch[2];
     bool link = true, ms = false, warm = false, gainMatch = false, bypass = false;
     int solo = -1;                 // band index or -1
+    int tilt = tiltZero;           // tilt bar, same on both channels
     double outDb = 0, mix = 1;
 };
 
@@ -472,10 +491,14 @@ public:
                             table[b][v][fi][gi] = design (k, freqTable (b)[fi], (cut && ! filter) ? -g : g, sw, sr);
                         }
                 }
+            for (int ti = 0; ti < numTilt && ! stopFlag.load(); ++ti)
+                for (int s = 0; s < numTiltSec; ++s)
+                    tiltTable[ti][s] = design (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, sr, tiltShelfQ);
             if (! stopFlag.load()) tableReady.store (true);
         });
         for (auto& c : par) for (auto& b : c) b.reset();
         for (auto& c : ser) for (auto& b : c) b.reset();
+        for (auto& c : tiltB) for (auto& b : c) b.reset();
         for (auto& w : warm) w.prepare (fs);
         for (auto& s : soloF) s.reset();
         gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1; mixS = 1;
@@ -506,6 +529,8 @@ public:
             if (par[channel][b].active) hp += H (par[channel][b].cur.c) - 1.0;
             if (ser[channel][b].active) hs *= H (ser[channel][b].cur.c);
         }
+        for (int s = 0; s < numTiltSec; ++s)
+            if (tiltB[channel][s].active) hs *= H (tiltB[channel][s].cur.c);
         return 20 * std::log10 (std::abs (hp * hs));
     }
 
@@ -541,6 +566,12 @@ public:
             {
                 if (! ser[0][k].idle()) wa = ser[0][k].tick (wa);
                 if (stereo && ! ser[1][k].idle()) wb = ser[1][k].tick (wb);
+            }
+            // tilt bar: same curve on both channels, in series, before the output stage (Warm applies)
+            for (int k = 0; k < numTiltSec; ++k)
+            {
+                if (! tiltB[0][k].idle()) wa = tiltB[0][k].tick (wa);
+                if (stereo && ! tiltB[1][k].idle()) wb = tiltB[1][k].tick (wb);
             }
             if (p.solo >= 0)
             {
@@ -611,6 +642,24 @@ private:
             useMs = q.ms;
             for (auto& c : par) for (auto& b : c) b.reset();
             for (auto& c : ser) for (auto& b : c) b.reset();
+            for (auto& c : tiltB) for (auto& b : c) b.reset();
+        }
+        {
+            const int ti = std::clamp (q.tilt, 0, numTilt - 1);
+            for (int s = 0; s < numTiltSec; ++s)
+            {
+                Coeffs co {};
+                if (ti != tiltZero)
+                    co = tableReady.load() ? tiltTable[ti][s] : fastDesign (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, tiltShelfQ);
+                if (! finite (co) || ! stable (co)) co = Coeffs {};
+                const bool on = ! co.isIdentity();
+                for (int c = 0; c < 2; ++c)
+                {
+                    auto& bd = tiltB[c][s];
+                    if (first) { bd.cur.c = on ? co : Coeffs {}; bd.active = on; bd.fadeLeft = 0; }
+                    else bd.setTarget (co, on);
+                }
+            }
         }
         for (int c = 0; c < 2; ++c)
         {
@@ -668,24 +717,25 @@ private:
         if (first) { outGain = outT; mixS = mixT; bypassMix = q.bypass ? 1.0 : 0.0; }
     }
 
-    Coeffs fastDesign (Kind k, double f, double g, bool narrow) const
+    Coeffs fastDesign (Kind k, double f, double g, bool narrow, double shelfQ = 0.62) const
     {
         if ((k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g == 0) return {};
         if (k == Kind::highCut && f >= 0.49 * fs && g <= 0) return {};
         const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g < 0;
-        const Coeffs c = matchAnalog (analogFor (k, f, mirror ? -g : g, narrow), fs, 2 * pi * std::min (f, 0.42 * fs));
+        const Coeffs c = matchAnalog (analogFor (k, f, mirror ? -g : g, narrow, shelfQ), fs, 2 * pi * std::min (f, 0.42 * fs));
         if (mirror) { const Coeffs inv = invert (c); if (stable (inv)) return inv; }
-        return mirror ? matchAnalog (analogFor (k, f, g, narrow), fs, 2 * pi * std::min (f, 0.42 * fs)) : c;
+        return mirror ? matchAnalog (analogFor (k, f, g, narrow, shelfQ), fs, 2 * pi * std::min (f, 0.42 * fs)) : c;
     }
     void stopWorker() { stopFlag.store (true); if (worker.joinable()) worker.join(); stopFlag.store (false); }
 
     Coeffs table[numBands][4][numFreq][numGain];
+    Coeffs tiltTable[numTilt][numTiltSec];
     std::thread worker;
     std::atomic<bool> tableReady { false }, stopFlag { false };
 
     double fs = 48000;
     Params p;
-    Band par[2][numBands], ser[2][numBands];
+    Band par[2][numBands], ser[2][numBands], tiltB[2][numTiltSec];
     Biquad soloF[2];
     Warm warm[2];
     bool useMs = false, first = true;

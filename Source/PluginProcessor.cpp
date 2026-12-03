@@ -48,6 +48,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout DvianceEqProcessor::createLa
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "solo", 1 }, "Solo", StringArray { "Off", "Low", "Bottom", "Middle", "Top", "High" }, 0));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "out", 1 }, "Output", NormalisableRange<float> (-12, 12, 0.5f), 0.0f, db));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "mix", 1 }, "Mix", NormalisableRange<float> (0, 100, 1), 100.0f, pct));
+    StringArray tilts;
+    for (int i = 0; i < deq::numTilt; ++i) tilts.add (String::fromUTF8 (deq::gainLabel (deq::tiltDb (i), true).c_str()));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "tilt", 1 }, "Tilt", tilts, deq::tiltZero));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "bypass", 1 }, "Bypass", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "tips", 1 }, "Tips", true));
     return layout;
@@ -74,6 +77,7 @@ void DvianceEqProcessor::updateEngineParams()
     p.solo = (int) v ("solo") - 1;
     p.outDb = v ("out");
     p.mix = v ("mix") / 100.0;
+    p.tilt = (int) v ("tilt");
     engine.setParams (p);
 }
 
