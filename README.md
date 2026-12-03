@@ -1,4 +1,4 @@
-# DVIANCE EQ
+# Mastering EQ
 
 EQ musical à crans, deux canaux (L/R ou M/S), inspiré des EQ de mastering hardware.
 Cinq bandes par canal : Low (shelf ou coupe-bas résonant via Filter), Bottom, Middle, Top (cloches à Q proportionnel au gain,
@@ -20,9 +20,9 @@ Les fichiers sont dans l'onglet Actions > le dernier build > Artifacts.
 En local : `cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release`
 
 ## Installer
-Windows : copier `DVIANCE EQ.vst3` dans `C:\Program Files\Common Files\VST3`.
+Windows : copier `Mastering EQ.vst3` dans `C:\Program Files\Common Files\VST3`.
 macOS : copier le `.vst3` dans `~/Library/Audio/Plug-Ins/VST3`, puis (plugin non signé) :
-`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/DVIANCE\ EQ.vst3`
+`xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Mastering\ EQ.vst3`
 
 ## Tests du moteur
 `c++ -O2 -std=c++17 -ISource tests/engine_test.cpp -o engine_test && ./engine_test`

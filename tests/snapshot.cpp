@@ -11,7 +11,7 @@ int main (int argc, char** argv)
     std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
     p->setPlayConfigDetails (2, 2, 48000, 512);
     p->prepareToPlay (48000, 512);
-    auto* dp = static_cast<DvianceEqProcessor*> (p.get());
+    auto* dp = static_cast<MasteringEqProcessor*> (p.get());
     dp->applyPreset (argc > 2 ? juce::String (argv[2]).getIntValue() : 3);
     if (argc > 3) { dp->apvts.getParameter ("warm")->setValueNotifyingHost (1.0f); dp->apvts.getParameter ("match")->setValueNotifyingHost (1.0f); dp->apvts.getParameter ("solo")->setValueNotifyingHost (dp->apvts.getParameter ("solo")->convertTo0to1 (3)); }
     juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer midi; juce::Random rnd (3);
@@ -21,7 +21,7 @@ int main (int argc, char** argv)
     }
     float peak = buf.getMagnitude (0, 512);
     std::unique_ptr<juce::AudioProcessorEditor> ed (p->createEditor());
-    auto& v = static_cast<DvianceEqEditor*> (ed.get())->view;
+    auto& v = static_cast<MasteringEqEditor*> (ed.get())->view;
     v.timerCallback();
     std::printf ("editor %dx%d  out peak %.3f\n", ed->getWidth(), ed->getHeight(), peak);
     const float sc = 2.0f;

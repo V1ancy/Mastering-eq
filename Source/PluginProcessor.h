@@ -12,11 +12,11 @@ inline juce::String sw (int c, int b)   { return "sw" + juce::String (c) + juce:
 inline juce::String cut (int c, int b)  { return "cut" + juce::String (c) + juce::String (b); }
 }
 
-class DvianceEqProcessor : public juce::AudioProcessor
+class MasteringEqProcessor : public juce::AudioProcessor
 {
 public:
-    DvianceEqProcessor();
-    ~DvianceEqProcessor() override;
+    MasteringEqProcessor();
+    ~MasteringEqProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -26,7 +26,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "DVIANCE EQ"; }
+    const juce::String getName() const override { return "Mastering EQ"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
@@ -59,5 +59,5 @@ public:
 private:
     void updateEngineParams();
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DvianceEqProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasteringEqProcessor)
 };

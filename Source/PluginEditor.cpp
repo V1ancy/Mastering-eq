@@ -161,7 +161,7 @@ void PillLook::positionComboBoxText (ComboBox& box, Label& label)
 }
 
 // ============================================================ View
-DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
+MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
 {
     defaultTip = String::fromUTF8 ("Survole un réglage pour son aide. Double-clic sur un potard : retour à sa valeur de départ.");
 
@@ -255,7 +255,7 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
     // header
     presetBox.setLookAndFeel (&pillLook);
     presetBox.setTextWhenNothingSelected ("Presets");
-    presetBox.addItemList (DvianceEqProcessor::presetNames(), 1);
+    presetBox.addItemList (MasteringEqProcessor::presetNames(), 1);
     presetBox.onChange = [this] { if (presetBox.getSelectedItemIndex() >= 0) proc.applyPreset (presetBox.getSelectedItemIndex()); };
     addAndMakeVisible (presetBox);
     for (int i = 0; i < 2; ++i)
@@ -301,17 +301,17 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
     startTimerHz (20);
 }
 
-DvianceEqView::~DvianceEqView()
+MasteringEqView::~MasteringEqView()
 {
     presetBox.setLookAndFeel (nullptr);
     for (auto& b : abBtn) b.setLookAndFeel (nullptr);
     for (auto* b : { &copyBtn, &bypassBtn, &tipsBtn }) b->setLookAndFeel (nullptr);
 }
 
-int DvianceEqView::srcChannel (int c) const { return (c == 1 && param ("link") > 0.5f) ? 0 : c; }
+int MasteringEqView::srcChannel (int c) const { return (c == 1 && param ("link") > 0.5f) ? 0 : c; }
 
 // Linked: the right column drives and shows the left channel's parameters.
-void DvianceEqView::attachChannels()
+void MasteringEqView::attachChannels()
 {
     for (int c = 0; c < 2; ++c)
         for (int b = 0; b < deq::numBands; ++b)
@@ -327,9 +327,9 @@ void DvianceEqView::attachChannels()
         }
 }
 
-void DvianceEqView::setTip (Component& c, const String& t) { c.getProperties().set ("tip", t); }
+void MasteringEqView::setTip (Component& c, const String& t) { c.getProperties().set ("tip", t); }
 
-void DvianceEqView::setParam (const String& id, float value)
+void MasteringEqView::setParam (const String& id, float value)
 {
     if (auto* prm = proc.apvts.getParameter (id))
     {
@@ -339,17 +339,17 @@ void DvianceEqView::setParam (const String& id, float value)
     }
 }
 
-void DvianceEqView::mouseEnter (const MouseEvent& e)
+void MasteringEqView::mouseEnter (const MouseEvent& e)
 {
     for (auto* c = e.eventComponent; c != nullptr && c != this; c = c->getParentComponent())
         if (c->getProperties().contains ("tip")) { tipText = c->getProperties()["tip"].toString(); repaint (0, 456, baseW, 44); return; }
 }
 
-void DvianceEqView::mouseExit (const MouseEvent&) { tipText.clear(); repaint (0, 456, baseW, 44); }
+void MasteringEqView::mouseExit (const MouseEvent&) { tipText.clear(); repaint (0, 456, baseW, 44); }
 
-float DvianceEqView::bandX (int side, int band) const { return colX0[side] + colW * ((float) band + 0.5f); }
+float MasteringEqView::bandX (int side, int band) const { return colX0[side] + colW * ((float) band + 0.5f); }
 
-void DvianceEqView::resized()
+void MasteringEqView::resized()
 {
     for (int c = 0; c < 2; ++c)
         for (int b = 0; b < deq::numBands; ++b)
@@ -380,7 +380,7 @@ void DvianceEqView::resized()
     bypassBtn.setBounds (baseW - 40 - 70 - 6 - 70, 18, 70, 26);
 }
 
-Path DvianceEqView::panelPath (bool left) const
+Path MasteringEqView::panelPath (bool left) const
 {
     Path p;
     auto X = [left] (float x) { return left ? x : (float) baseW - x; };
@@ -395,7 +395,7 @@ Path DvianceEqView::panelPath (bool left) const
     return p;
 }
 
-Path DvianceEqView::capsulePath() const
+Path MasteringEqView::capsulePath() const
 {
     Path p;
     p.startNewSubPath (745, panY0 + 14);
@@ -407,7 +407,7 @@ Path DvianceEqView::capsulePath() const
     return p;
 }
 
-void DvianceEqView::paint (Graphics& g)
+void MasteringEqView::paint (Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
 
@@ -519,11 +519,11 @@ void DvianceEqView::paint (Graphics& g)
     // tips line
     const bool tips = param ("tips") > 0.5f;
     g.setFont (ui::font (10.0f, 1, 0.04f));
-    const String t = tips ? (tipText.isNotEmpty() ? tipText : defaultTip) : String ("DVIANCE EQ");
+    const String t = tips ? (tipText.isNotEmpty() ? tipText : defaultTip) : String ("Mastering EQ");
     ui::engraved (g, t, { 40, (float) baseH - 32, (float) baseW - 80, 18 }, Justification::centred, Colour (0xff26282b), 0.4f);
 }
 
-void DvianceEqView::timerCallback()
+void MasteringEqView::timerCallback()
 {
     const int solo = (int) param ("solo");
     for (int c = 0; c < 2; ++c)

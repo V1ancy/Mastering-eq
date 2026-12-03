@@ -7,7 +7,7 @@ const char* bandName[deq::numBands] = { "Low", "Bottom", "Middle", "Top", "High"
 const char* chanName[2] = { "L/M", "R/S" };
 }
 
-DvianceEqProcessor::DvianceEqProcessor()
+MasteringEqProcessor::MasteringEqProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
@@ -15,9 +15,9 @@ DvianceEqProcessor::DvianceEqProcessor()
 {
 }
 
-DvianceEqProcessor::~DvianceEqProcessor() {}
+MasteringEqProcessor::~MasteringEqProcessor() {}
 
-juce::AudioProcessorValueTreeState::ParameterLayout DvianceEqProcessor::createLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::createLayout()
 {
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
@@ -53,7 +53,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DvianceEqProcessor::createLa
     return layout;
 }
 
-void DvianceEqProcessor::updateEngineParams()
+void MasteringEqProcessor::updateEngineParams()
 {
     auto v = [this] (const juce::String& id) { return apvts.getRawParameterValue (id)->load(); };
     deq::Params p;
@@ -77,21 +77,21 @@ void DvianceEqProcessor::updateEngineParams()
     engine.setParams (p);
 }
 
-void DvianceEqProcessor::prepareToPlay (double sampleRate, int)
+void MasteringEqProcessor::prepareToPlay (double sampleRate, int)
 {
     engine.prepare (sampleRate);
     updateEngineParams();
     setLatencySamples (0);
 }
 
-bool DvianceEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool MasteringEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto in = layouts.getMainInputChannelSet(), out = layouts.getMainOutputChannelSet();
     if (in != out) return false;
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
-void DvianceEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void MasteringEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
     updateEngineParams();
@@ -100,7 +100,7 @@ void DvianceEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     else if (buffer.getNumChannels() == 1) engine.process (buffer.getWritePointer (0), nullptr, n);
 }
 
-void DvianceEqProcessor::getStateInformation (juce::MemoryBlock& dest)
+void MasteringEqProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = apvts.copyState();
     state.setProperty ("editorScale", uiScale, nullptr);
@@ -108,7 +108,7 @@ void DvianceEqProcessor::getStateInformation (juce::MemoryBlock& dest)
         copyXmlToBinary (*xml, dest);
 }
 
-void DvianceEqProcessor::setStateInformation (const void* data, int size)
+void MasteringEqProcessor::setStateInformation (const void* data, int size)
 {
     if (auto xml = getXmlFromBinary (data, size))
         if (xml->hasTagName (apvts.state.getType()))
@@ -119,14 +119,14 @@ void DvianceEqProcessor::setStateInformation (const void* data, int size)
         }
 }
 
-juce::StringArray DvianceEqProcessor::presetNames()
+juce::StringArray MasteringEqProcessor::presetNames()
 {
     return { juce::String::fromUTF8 ("Neutre"), juce::String::fromUTF8 ("Air de mastering"), juce::String::fromUTF8 ("Bus doux"),
              juce::String::fromUTF8 ("Voix présente"), juce::String::fromUTF8 ("Grave tenu"), juce::String::fromUTF8 ("Coupe-bas propre"),
              juce::String::fromUTF8 ("Creuser la boue") };
 }
 
-void DvianceEqProcessor::applyPreset (int index)
+void MasteringEqProcessor::applyPreset (int index)
 {
     auto set = [this] (const juce::String& id, float value)
     {
@@ -166,7 +166,7 @@ void DvianceEqProcessor::applyPreset (int index)
     }
 }
 
-void DvianceEqProcessor::selectAB (int slot)
+void MasteringEqProcessor::selectAB (int slot)
 {
     if (slot == currentAB) return;
     abState[currentAB] = apvts.copyState();
@@ -179,8 +179,8 @@ void DvianceEqProcessor::selectAB (int slot)
     currentAB = slot;
 }
 
-void DvianceEqProcessor::copyToOtherSlot() { abState[1 - currentAB] = apvts.copyState(); }
+void MasteringEqProcessor::copyToOtherSlot() { abState[1 - currentAB] = apvts.copyState(); }
 
-juce::AudioProcessorEditor* DvianceEqProcessor::createEditor() { return new DvianceEqEditor (*this); }
+juce::AudioProcessorEditor* MasteringEqProcessor::createEditor() { return new MasteringEqEditor (*this); }
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new DvianceEqProcessor(); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MasteringEqProcessor(); }

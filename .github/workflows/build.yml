@@ -33,13 +33,13 @@ jobs:
 
       - name: Sign (ad-hoc, macOS)
         if: runner.os == 'macOS'
-        run: codesign --force --deep -s - "build/DvianceEQ_artefacts/Release/VST3/DVIANCE EQ.vst3"
+        run: codesign --force --deep -s - "build/MasteringEQ_artefacts/Release/VST3/Mastering EQ.vst3"
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: DVIANCE-EQ-${{ runner.os }}
-          path: build/DvianceEQ_artefacts/Release/VST3
+          name: MasteringEQ-${{ runner.os }}
+          path: build/MasteringEQ_artefacts/Release/VST3
           if-no-files-found: error
 
       - name: Validate VST3 with pluginval (Windows)
@@ -48,7 +48,7 @@ jobs:
         run: |
           Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval
-          $plugin = (Resolve-Path "build/DvianceEQ_artefacts/Release/VST3/DVIANCE EQ.vst3").Path
+          $plugin = (Resolve-Path "build/MasteringEQ_artefacts/Release/VST3/Mastering EQ.vst3").Path
           $p = Start-Process -FilePath "pluginval\pluginval.exe" -ArgumentList "--strictness-level 10 --validate `"$plugin`"" -NoNewWindow -Wait -PassThru
           Write-Host "pluginval exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit 1 }
@@ -58,4 +58,4 @@ jobs:
         run: |
           curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
           unzip -q pluginval.zip
-          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate "build/DvianceEQ_artefacts/Release/VST3/DVIANCE EQ.vst3"
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate "build/MasteringEQ_artefacts/Release/VST3/Mastering EQ.vst3"

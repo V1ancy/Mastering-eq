@@ -1,4 +1,4 @@
-// DVIANCE EQ - DSP engine (no JUCE dependency, testable on its own).
+// Mastering EQ - DSP engine (no JUCE dependency, testable on its own).
 //
 // Five stepped bands per channel (Low shelf/cut, Bottom, Middle, Top bells, High shelf/cut),
 // two channels (L/R or M/S), optional Warm output stage (slew limiting + gentle class-A

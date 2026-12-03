@@ -41,11 +41,11 @@ public:
     juce::Font getTextButtonFont (juce::TextButton&, int) override { return ui::font (10.5f, 2); }
 };
 
-class DvianceEqView : public juce::Component, private juce::Timer
+class MasteringEqView : public juce::Component, private juce::Timer
 {
 public:
-    explicit DvianceEqView (DvianceEqProcessor&);
-    ~DvianceEqView() override;
+    explicit MasteringEqView (MasteringEqProcessor&);
+    ~MasteringEqView() override;
     static constexpr int baseW = 1600, baseH = 500;
 
     void paint (juce::Graphics&) override;
@@ -67,7 +67,7 @@ private:
     int srcChannel (int c) const;
     void attachChannels();
 
-    DvianceEqProcessor& proc;
+    MasteringEqProcessor& proc;
     PillLook pillLook;
 
     StepKnob gainKnob[2][deq::numBands], freqKnob[2][deq::numBands];
@@ -89,30 +89,30 @@ private:
     float gmShown = 0;
     bool lastMs = false, lastLink = true;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DvianceEqView)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasteringEqView)
 };
 
-class DvianceEqEditor : public juce::AudioProcessorEditor
+class MasteringEqEditor : public juce::AudioProcessorEditor
 {
 public:
-    explicit DvianceEqEditor (DvianceEqProcessor& p) : AudioProcessorEditor (&p), proc (p), view (p)
+    explicit MasteringEqEditor (MasteringEqProcessor& p) : AudioProcessorEditor (&p), proc (p), view (p)
     {
         const float scale = juce::jlimit (0.6f, 1.6f, proc.uiScale);
         addAndMakeVisible (view);
         setResizable (true, true);
-        setResizeLimits ((int) (DvianceEqView::baseW * 0.6f), (int) (DvianceEqView::baseH * 0.6f),
-                         (int) (DvianceEqView::baseW * 1.6f), (int) (DvianceEqView::baseH * 1.6f));
-        if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) DvianceEqView::baseW / DvianceEqView::baseH);
-        setSize ((int) std::round (DvianceEqView::baseW * scale), (int) std::round (DvianceEqView::baseH * scale));
+        setResizeLimits ((int) (MasteringEqView::baseW * 0.6f), (int) (MasteringEqView::baseH * 0.6f),
+                         (int) (MasteringEqView::baseW * 1.6f), (int) (MasteringEqView::baseH * 1.6f));
+        if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) MasteringEqView::baseW / MasteringEqView::baseH);
+        setSize ((int) std::round (MasteringEqView::baseW * scale), (int) std::round (MasteringEqView::baseH * scale));
         ready = true;
     }
     void resized() override
     {
-        const float s = (float) getWidth() / (float) DvianceEqView::baseW;
+        const float s = (float) getWidth() / (float) MasteringEqView::baseW;
         view.setTransform (juce::AffineTransform::scale (s));
         if (ready) proc.uiScale = s;
     }
     bool ready = false;
-    DvianceEqProcessor& proc;
-    DvianceEqView view;
+    MasteringEqProcessor& proc;
+    MasteringEqView view;
 };

@@ -1,4 +1,4 @@
-// DVIANCE EQ - visual style "ivoire & vert sapin": brushed ivory faceplate, forest-green recessed
+// Mastering EQ - visual style "ivoire & vert sapin": brushed ivory faceplate, forest-green recessed
 // panels, silver knurled knobs with engraved stepped scales, domed LED buttons, Inter typeface.
 #pragma once
 
