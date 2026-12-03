@@ -165,6 +165,34 @@ int main()
         CHECK (worst < 0.05, "tilt mirror %.3f", worst);
     }
 
+    // 6f. infrasonic high-pass: -3 dB at the set frequency, ~-24 dB an octave below, flat above
+    for (double fs : { 44100.0, 48000.0, 96000.0 })
+        for (int hi = 1; hi < numHpf; ++hi)
+        {
+            Engine e; Params p; p.hpf = hi; e.prepare (fs); e.setParams (p);
+            const double fc = hpfTable()[hi];
+            const double atFc = e.responseDb (0, fc), oct = e.responseDb (0, fc / 2), up = e.responseDb (0, 4 * fc), far = e.responseDb (0, 1000);
+            if (fs == 48000.0 && (hi == 1 || hi == numHpf - 1))
+                std::printf ("hpf %2.0f Hz: fc %+.2f | fc/2 %+.1f | 4fc %+.2f | 1 kHz %+.3f dB\n", fc, atFc, oct, up, far);
+            CHECK (std::abs (atFc + 3) < 0.15, "hpf -3 dB point %.2f (fs %.0f fc %.0f)", atFc, fs, fc);
+            CHECK (oct < -22 && oct > -26, "hpf slope %.1f (fs %.0f fc %.0f)", oct, fs, fc);
+            CHECK (std::abs (up) < 0.1 && std::abs (far) < 0.01, "hpf passband %.2f / %.3f", up, far);
+        }
+
+    // 6g. ultrasonic low-pass: -3 dB at the set frequency (when under ~0.45 fs), flat in the band
+    for (double fs : { 44100.0, 48000.0, 96000.0 })
+        for (int li = 1; li < numLpf; ++li)
+        {
+            Engine e; Params p; p.lpf = li; e.prepare (fs); e.setParams (p);
+            const double fc = lpfTable()[li];
+            const double far = e.responseDb (0, 1000), half = e.responseDb (0, 0.5 * fc);
+            if (fc >= 0.46 * fs) { CHECK (std::abs (far) < 1e-9 && std::abs (e.responseDb (0, 15000)) < 1e-9, "lpf above range should be off"); continue; }
+            const double atFc = fc <= 0.45 * fs ? e.responseDb (0, fc) : -3.0;
+            std::printf ("lpf %5.0f Hz @ %5.0f: fc %+.2f | fc/2 %+.2f | 1 kHz %+.3f dB\n", fc, fs, atFc, half, far);
+            CHECK (std::abs (atFc + 3) < 0.5, "lpf -3 dB point %.2f (fs %.0f fc %.0f)", atFc, fs, fc);
+            CHECK (half > -0.6 && std::abs (far) < 0.02, "lpf passband %.2f / %.3f (fs %.0f fc %.0f)", half, far, fs, fc);
+        }
+
     // 6d. low shelf corner slides down with the boost: the -3 dB-from-full point of a +12 dB
     //     shelf sits lower than the same point (relative) of a +3 dB shelf, cut stays the mirror
     {

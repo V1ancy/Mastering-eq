@@ -54,6 +54,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout DvianceEqProcessor::createLa
     StringArray tilts;
     for (int i = 0; i < deq::numTilt; ++i) tilts.add (String::fromUTF8 (deq::gainLabel (deq::tiltDb (i), true).c_str()));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "tilt", 1 }, "Tilt", tilts, deq::tiltZero));
+    StringArray hpfs, lpfs;
+    for (int i = 0; i < deq::numHpf; ++i) hpfs.add (i == 0 ? String ("Off") : String::fromUTF8 (deq::freqLabelLong (deq::hpfTable()[i]).c_str()));
+    for (int i = 0; i < deq::numLpf; ++i) lpfs.add (i == 0 ? String ("Off") : String::fromUTF8 (deq::freqLabelLong (deq::lpfTable()[i]).c_str()));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "hpf", 1 }, "Sub Filter", hpfs, 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lpf", 1 }, "Ultra Filter", lpfs, 0));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "bypass", 1 }, "Bypass", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "tips", 1 }, "Tips", true));
     return layout;
@@ -82,6 +87,8 @@ void DvianceEqProcessor::updateEngineParams()
     p.outDb = v ("out");
     p.mix = v ("mix") / 100.0;
     p.tilt = (int) v ("tilt");
+    p.hpf = (int) v ("hpf");
+    p.lpf = (int) v ("lpf");
     engine.setParams (p);
 }
 

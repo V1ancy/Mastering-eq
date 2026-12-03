@@ -67,6 +67,18 @@ inline const double* tiltWeights()
     return t;
 }
 
+// Infrasonic high-pass (cf. TDR Infrasonic), at the very start of the chain: Off or 8..30 Hz,
+// fixed 24 dB/oct Butterworth (two sections), minimum phase like the rest of the EQ (no latency).
+// The frequency is the -3 dB point.
+constexpr int numHpf = 9;
+inline const double* hpfTable() { static const double t[numHpf] = { 0, 8, 10, 12, 15, 18, 20, 25, 30 }; return t; }
+
+// Ultrasonic low-pass (cf. TDR Ultrasonic), at the end of the EQ before the Warm stage: Off or
+// 16..30 kHz, fixed 24 dB/oct Butterworth, minimum phase. Keeps inaudible content out of the
+// Warm stage and of the limiter after the EQ. Settings at or above 0.46 fs are inactive.
+constexpr int numLpf = 7;
+inline const double* lpfTable() { static const double t[numLpf] = { 0, 16000, 18000, 20000, 22000, 25000, 30000 }; return t; }
+
 // "60", "1k5", "16k" (scale labels) ; long form adds the unit
 inline std::string freqLabel (double f)
 {
@@ -172,6 +184,28 @@ inline Coeffs matchAnalog (const Analog& h, double fs, double wm)
     c.b0 = 0.5 * (W + rt);
     c.b1 = 0.5 * (sB0 - sB1);
     c.b2 = 0.5 * (W - rt);   // keeps b0 + b2 = W exactly: zeros at DC / Nyquist stay exact
+    return c;
+}
+
+// one section of the 4th-order Butterworth high-pass (Q 0.5412 then 1.3066)
+inline Coeffs hpfSection (double fc, int section, double fs)
+{
+    const double w = 2 * pi * fc, Q = section == 0 ? 0.541196100146197 : 1.306562964876377;
+    return matchAnalog ({ 1, 0, 0, 1, w / Q, w * w }, fs, 2 * pi * std::min (4 * fc, 0.42 * fs));
+}
+
+inline Coeffs fitSearch (const struct Analog& h, double fs, double fmax, const Coeffs& start);
+inline double fitError (const Coeffs& c, const struct Analog& h, double fs, double fmax);
+
+// one section of the 4th-order Butterworth low-pass; near Nyquist the least-squares fit keeps
+// the analogue magnitude (no cramping)
+inline Coeffs lpfSection (double fc, int section, double fs)
+{
+    const double w = 2 * pi * fc, Q = section == 0 ? 0.541196100146197 : 1.306562964876377;
+    const Analog h { 0, 0, w * w, 1, w / Q, w * w };
+    const double fmax = std::min (std::max (20000.0, 1.2 * fc), 0.45 * fs);
+    Coeffs c = matchAnalog (h, fs, 2 * pi * std::min (0.5 * fc, 0.42 * fs));
+    if (fitError (c, h, fs, fmax) > 0.1) c = fitSearch (h, fs, fmax, c);
     return c;
 }
 
@@ -484,6 +518,8 @@ struct Params
     int solo = -1;                 // band index or -1
     int tilt = tiltZero;           // tilt bar, same on both channels
     int warmCal = warmCalDefault;  // Warm calibration index (dBFS for 0 dBu)
+    int hpf = 0;                   // infrasonic high-pass index, 0 = off
+    int lpf = 0;                   // ultrasonic low-pass index, 0 = off
     double outDb = 0, mix = 1;
 };
 
@@ -522,6 +558,9 @@ public:
         for (auto& c : par) for (auto& b : c) b.reset();
         for (auto& c : ser) for (auto& b : c) b.reset();
         for (auto& c : tiltB) for (auto& b : c) b.reset();
+        for (auto& c : hpfB) for (auto& b : c) b.reset();
+        for (auto& c : lpfB) for (auto& b : c) b.reset();
+        lpfIdx = -1;
         for (auto& w : warm) w.prepare (fs);
         for (auto& s : soloF) s.reset();
         gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1; mixS = 1;
@@ -549,6 +588,10 @@ public:
         const std::complex<double> z = std::polar (1.0, -2 * pi * f / fs);
         auto H = [&] (const Coeffs& c) { return (c.b0 + c.b1 * z + c.b2 * z * z) / (1.0 + c.a1 * z + c.a2 * z * z); };
         std::complex<double> hp = 1.0, hs = 1.0;
+        for (int s = 0; s < 2; ++s)
+            if (hpfB[channel][s].active) hs *= H (hpfB[channel][s].cur.c);
+        for (int s = 0; s < 2; ++s)
+            if (lpfB[channel][s].active) hs *= H (lpfB[channel][s].cur.c);
         for (int b = 0; b < numBands; ++b)
         {
             if (par[channel][b].active) hp += H (par[channel][b].cur.c) - 1.0;
@@ -578,6 +621,13 @@ public:
 
             if (useMs && stereo) { a = 0.5 * (inL + inR); b = 0.5 * (inL - inR); }
 
+            // infrasonic high-pass first: everything after it (EQ, mix, Warm) sees the cleaned signal
+            for (int k = 0; k < 2; ++k)
+            {
+                if (! hpfB[0][k].idle()) a = hpfB[0][k].tick (a);
+                if (stereo && ! hpfB[1][k].idle()) b = hpfB[1][k].tick (b);
+            }
+
             // boosts are summed in parallel (overlapping bands add in amplitude, like the
             // parallel active band-passes of the reference unit) ...
             double wa = a, wb = b;
@@ -597,6 +647,12 @@ public:
             {
                 if (! tiltB[0][k].idle()) wa = tiltB[0][k].tick (wa);
                 if (stereo && ! tiltB[1][k].idle()) wb = tiltB[1][k].tick (wb);
+            }
+            // ultrasonic low-pass, end of the EQ
+            for (int k = 0; k < 2; ++k)
+            {
+                if (! lpfB[0][k].idle()) wa = lpfB[0][k].tick (wa);
+                if (stereo && ! lpfB[1][k].idle()) wb = lpfB[1][k].tick (wb);
             }
             if (p.solo >= 0)
             {
@@ -668,6 +724,45 @@ private:
             for (auto& c : par) for (auto& b : c) b.reset();
             for (auto& c : ser) for (auto& b : c) b.reset();
             for (auto& c : tiltB) for (auto& b : c) b.reset();
+            for (auto& c : hpfB) for (auto& b : c) b.reset();
+            for (auto& c : lpfB) for (auto& b : c) b.reset();
+        }
+        {
+            const int li = std::clamp (q.lpf, 0, numLpf - 1);
+            if (li != lpfIdx)   // the fit near Nyquist is not free: only when the setting changes
+            {
+                lpfIdx = li;
+                for (int s = 0; s < 2; ++s)
+                {
+                    lpfCo[s] = (li > 0 && lpfTable()[li] < 0.46 * fs) ? lpfSection (lpfTable()[li], s, fs) : Coeffs {};
+                    if (! finite (lpfCo[s]) || ! stable (lpfCo[s])) lpfCo[s] = Coeffs {};
+                }
+            }
+            for (int s = 0; s < 2; ++s)
+            {
+                const bool on = ! lpfCo[s].isIdentity();
+                for (int c = 0; c < 2; ++c)
+                {
+                    auto& bd = lpfB[c][s];
+                    if (first) { bd.cur.c = on ? lpfCo[s] : Coeffs {}; bd.active = on; bd.fadeLeft = 0; }
+                    else bd.setTarget (lpfCo[s], on);
+                }
+            }
+        }
+        {
+            const int hi = std::clamp (q.hpf, 0, numHpf - 1);
+            for (int s = 0; s < 2; ++s)
+            {
+                Coeffs co = hi > 0 ? hpfSection (hpfTable()[hi], s, fs) : Coeffs {};
+                if (! finite (co) || ! stable (co)) co = Coeffs {};
+                const bool on = ! co.isIdentity();
+                for (int c = 0; c < 2; ++c)
+                {
+                    auto& bd = hpfB[c][s];
+                    if (first) { bd.cur.c = on ? co : Coeffs {}; bd.active = on; bd.fadeLeft = 0; }
+                    else bd.setTarget (co, on);
+                }
+            }
         }
         {
             const int ti = std::clamp (q.tilt, 0, numTilt - 1);
@@ -762,7 +857,9 @@ private:
 
     double fs = 48000;
     Params p;
-    Band par[2][numBands], ser[2][numBands], tiltB[2][numTiltSec];
+    Band par[2][numBands], ser[2][numBands], tiltB[2][numTiltSec], hpfB[2][2], lpfB[2][2];
+    Coeffs lpfCo[2];
+    int lpfIdx = -1;
     Biquad soloF[2];
     Warm warm[2];
     bool useMs = false, first = true;

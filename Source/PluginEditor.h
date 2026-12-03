@@ -18,15 +18,19 @@ public:
     bool onPanel = true;   // panel colours (green) or capsule colours (silver)
 };
 
-// Small stepped horizontal bar engraved in the faceplate (tilt): name + value on the left,
-// a recessed slot with one tick per step and a silver thumb.
-class TiltBar : public juce::Slider
+// Small stepped horizontal bar engraved in the faceplate (tilt, sub and ultra filters): name +
+// value on the left, a recessed slot with one tick per step and a silver thumb.
+class StepBar : public juce::Slider
 {
 public:
-    TiltBar();
+    explicit StepBar (const juce::String& n, bool centred) : name (n), centreTick (centred) { setup(); }
     void paint (juce::Graphics&) override;
     std::function<juce::String()> readout;
-    static constexpr float textW = 74.0f;
+    juce::String name;
+    bool centreTick;
+    float textW = 74.0f;
+private:
+    void setup();
 };
 
 class LedButton : public juce::ToggleButton
@@ -86,8 +90,8 @@ private:
     std::unique_ptr<LedButton> inBtn[2][deq::numBands], cutBtn[2][deq::numBands], swBtn[2][deq::numBands], soloBtn[2][deq::numBands];
     std::unique_ptr<ButtonAtt> inAtt[2][deq::numBands], cutAtt[2][deq::numBands], swAtt[2][deq::numBands];
 
-    TiltBar tiltBar;
-    std::unique_ptr<SliderAtt> tiltAtt;
+    StepBar tiltBar { "TILT", true }, hpfBar { "SUB", false }, lpfBar { "ULTRA", false };
+    std::unique_ptr<SliderAtt> tiltAtt, hpfAtt, lpfAtt;
 
     StepKnob outKnob, mixKnob;
     std::unique_ptr<SliderAtt> outAtt, mixAtt;
