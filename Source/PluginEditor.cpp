@@ -73,8 +73,8 @@ void StepKnob::paint (Graphics& g)
     }
 }
 
-// ============================================================ TiltBar
-TiltBar::TiltBar()
+// ============================================================ StepBar
+void StepBar::setup()
 {
     setSliderStyle (LinearHorizontal);
     setTextBoxStyle (NoTextBox, true, 0, 0);
@@ -83,7 +83,7 @@ TiltBar::TiltBar()
     setMouseDragSensitivity (220);
 }
 
-void TiltBar::paint (Graphics& g)
+void StepBar::paint (Graphics& g)
 {
     const float h = (float) getHeight(), cy = h * 0.5f;
     const float x0 = textW + 10.0f, x1 = (float) getWidth() - 10.0f;
@@ -91,15 +91,16 @@ void TiltBar::paint (Graphics& g)
 
     // name + value, engraved
     g.setFont (ui::font (9.0f, 3, 0.25f));
-    ui::engraved (g, "TILT", { 0, cy - 7, 32, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
+    const float nameW = GlyphArrangement::getStringWidth (ui::font (9.0f, 3, 0.25f), name) + 8.0f;
+    ui::engraved (g, name, { 0, cy - 7, nameW, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
     g.setFont (ui::font (10.5f, 2));
-    ui::engraved (g, readout ? readout() : String(), { 34, cy - 7, textW - 34, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
+    ui::engraved (g, readout ? readout() : String(), { nameW, cy - 7, textW - nameW + 6, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
 
     // ticks above and below the slot, centre (0 dB) longer
     for (int k = 0; k < steps; ++k)
     {
         const float x = x0 + (x1 - x0) * (float) k / (float) (steps - 1);
-        const bool centre = k == steps / 2, major = (k % 4) == 0;
+        const bool centre = centreTick ? k == steps / 2 : k == 0, major = centreTick ? (k % 4) == 0 : true;
         const float len = centre ? 7.0f : (major ? 5.0f : 3.0f);
         g.setColour (ui::engraveSoft.withAlpha (centre ? 0.95f : 0.7f));
         g.drawLine (x, cy - 5 - len, x, cy - 5, centre ? 1.4f : 1.0f);
@@ -301,6 +302,17 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     tiltAtt = std::make_unique<SliderAtt> (proc.apvts, "tilt", tiltBar);
     tiltBar.setDoubleClickReturnValue (true, deq::tiltZero);
     tiltBar.onValueChange = [this] { tiltBar.repaint(); };
+    auto freqText = [] (double f) { return f == 0 ? String ("Off") : utf (deq::freqLabelLong (f)); };
+    hpfBar.textW = 88.0f; lpfBar.textW = 108.0f;
+    hpfBar.readout = [this, freqText] { return freqText (deq::hpfTable()[jlimit (0, deq::numHpf - 1, (int) param ("hpf"))]); };
+    lpfBar.readout = [this, freqText] { return freqText (deq::lpfTable()[jlimit (0, deq::numLpf - 1, (int) param ("lpf"))]); };
+    for (auto* b : { &hpfBar, &lpfBar }) { addAndMakeVisible (*b); b->onValueChange = [b] { b->repaint(); }; }
+    hpfAtt = std::make_unique<SliderAtt> (proc.apvts, "hpf", hpfBar);
+    lpfAtt = std::make_unique<SliderAtt> (proc.apvts, "lpf", lpfBar);
+    hpfBar.setDoubleClickReturnValue (true, 0);
+    lpfBar.setDoubleClickReturnValue (true, 0);
+    setTip (hpfBar, String::fromUTF8 ("Coupe-bas infrasonique, en tout début de chaîne : Off ou de 8 à 30 Hz (point à −3 dB), pente fixe de 24 dB/octave, sans latence. Retire l'inaudible qui mange la marge du limiteur."));
+    setTip (lpfBar, String::fromUTF8 ("Coupe-haut ultrasonique, en fin d'EQ avant le Warm : Off ou de 16 à 30 kHz (point à −3 dB), 24 dB/octave. Les réglages au-delà de ce que permet la fréquence d'échantillonnage restent inactifs."));
     setTip (tiltBar, String::fromUTF8 ("Tilt à pente linéaire : à droite plus clair, à gauche plus chaud, par pas de 0,5 dB (+6 = environ 1 dB/octave). Pas de pivot à choisir, la courbe revient à plat sous 40 Hz et au-dessus de 16 kHz. Passe par le Warm."));
 
     for (auto* b : { &warmBtn, &msBtn, &linkBtn, &matchBtn }) addAndMakeVisible (*b);
@@ -441,8 +453,10 @@ void MasteringEqView::resized()
     matchBtn.setBounds (840 - bw / 2, 322, bw, bh);
     calBox.setBounds (746, 392, 108, 22);
 
-    // tilt bar centred over the capsule
+    // tilt bar centred over the capsule, sub / ultra filters in the bottom corners
     tiltBar.setBounds (560, 14, 480, 34);
+    hpfBar.setBounds (40, 456, 380, 34);
+    lpfBar.setBounds (baseW - 40 - 380, 456, 380, 34);
 
     presetBox.setBounds (40, 18, 170, 26);
     abBtn[0].setBounds (216, 18, 34, 26);
@@ -611,7 +625,13 @@ void MasteringEqView::paint (Graphics& g)
     const bool tips = param ("tips") > 0.5f;
     g.setFont (ui::font (10.0f, 1, 0.04f));
     const String t = tips ? (tipText.isNotEmpty() ? tipText : defaultTip) : String ("Mastering EQ");
-    ui::engraved (g, t, { 40, (float) baseH - 32, (float) baseW - 80, 18 }, Justification::centred, Colour (0xff26282b), 0.4f);
+    {
+        const Rectangle<float> r (440, (float) baseH - 44, (float) baseW - 880, 40);
+        g.setColour (Colours::white.withAlpha (0.4f));
+        g.drawFittedText (t, r.translated (0, 1.0f).toNearestInt(), Justification::centred, 3, 1.0f);
+        g.setColour (Colour (0xff26282b));
+        g.drawFittedText (t, r.toNearestInt(), Justification::centred, 3, 1.0f);
+    }
 }
 
 void MasteringEqView::timerCallback()
