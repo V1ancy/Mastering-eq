@@ -193,6 +193,43 @@ int main()
             CHECK (half > -0.6 && std::abs (far) < 0.02, "lpf passband %.2f / %.3f (fs %.0f fc %.0f)", half, far, fs, fc);
         }
 
+    // 6h. SUB mixed phase: high-pass + correction FIR keeps the high-pass magnitude, and the
+    //     group delay above 55 Hz equals the pure latency (linear phase), at 30 and 15 Hz
+    for (double fs : { 44100.0, 48000.0, 96000.0 })
+        for (double fc : { 15.0, 30.0 })
+        {
+            const auto ir = mixedPhaseIR (fc, fs);
+            const int N = (int) ir.size(); const double D = N / 2;
+            const Coeffs s0 = hpfSection (fc, 0, fs), s1 = hpfSection (fc, 1, fs);
+            auto tot = [&] (double f)
+            {
+                const std::complex<double> z = std::polar (1.0, -2 * pi * f / fs);
+                auto H = [&] (const Coeffs& c) { return (c.b0 + c.b1 * z + c.b2 * z * z) / (1.0 + c.a1 * z + c.a2 * z * z); };
+                std::complex<double> c = 0, zz = 1; for (int i = 0; i < N; ++i, zz *= z) c += (double) ir[(size_t) i] * zz;
+                return std::make_pair (H (s0) * H (s1) * c, H (s0) * H (s1));
+            };
+            auto gdMs = [&] (double f, bool mp)
+            {
+                const double e = 0.05; const auto a = tot (f - e), b = tot (f + e);
+                double d = std::arg (mp ? b.second : b.first) - std::arg (mp ? a.second : a.first);
+                while (d > pi) d -= 2 * pi;
+                while (d < -pi) d += 2 * pi;
+                return -d / (2 * pi * 2 * e) * 1000 - (mp ? 0 : D / fs * 1000);
+            };
+            double magDev = 0, gdWorst = 0;
+            for (double f = 20; f < 20000; f *= 1.03)
+            {
+                const auto t = tot (f);
+                magDev = std::max (magDev, std::abs (20 * std::log10 (std::abs (t.first) / std::abs (t.second))));
+                if (f > 55 && f < 15000) gdWorst = std::max (gdWorst, std::abs (gdMs (f, false)));
+            }
+            if (fs == 48000.0)
+                std::printf ("SUB mixed %2.0f Hz: latency %.0f ms, magnitude dev %.3f dB, group delay 40/50/60 Hz %+.1f/%+.1f/%+.1f ms (min phase %.1f/%.1f/%.1f), worst >55 Hz %.2f ms\n",
+                             fc, D / fs * 1000, magDev, gdMs (40, false), gdMs (50, false), gdMs (60, false), gdMs (40, true), gdMs (50, true), gdMs (60, true), gdWorst);
+            CHECK (magDev < 0.1, "mixed phase magnitude %.3f (fs %.0f fc %.0f)", magDev, fs, fc);
+            CHECK (gdWorst < 0.5, "mixed phase not linear above 55 Hz: %.2f ms (fs %.0f fc %.0f)", gdWorst, fs, fc);
+        }
+
     // 6d. low shelf corner slides down with the boost: the -3 dB-from-full point of a +12 dB
     //     shelf sits lower than the same point (relative) of a +3 dB shelf, cut stays the mirror
     {

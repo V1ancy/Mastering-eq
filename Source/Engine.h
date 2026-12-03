@@ -209,6 +209,92 @@ inline Coeffs lpfSection (double fc, int section, double fs)
     return c;
 }
 
+// ---------------------------------------------------------------- SUB mixed phase
+// FIR that removes the phase rotation of the SUB high-pass above ~50 Hz (cf. TDR Infrasonic
+// "Mxd"): magnitude 1, phase = minus the high-pass phase, faded in on a log ramp from fc/2 to
+// max(50 Hz, 1.2 fc), plus a pure delay of N/2 (the latency). A few passes re-normalise the
+// magnitude after windowing so it stays flat within a few hundredths of a dB.
+inline void fftInPlace (std::vector<std::complex<double>>& a, bool inverse)
+{
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i)
+    {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap (a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1)
+    {
+        const double ang = 2 * pi / (double) len * (inverse ? 1 : -1);
+        const std::complex<double> wl (std::cos (ang), std::sin (ang));
+        for (size_t i = 0; i < n; i += len)
+        {
+            std::complex<double> w (1);
+            for (size_t k = 0; k < len / 2; ++k, w *= wl)
+            {
+                const auto u = a[i + k], v = a[i + k + len / 2] * w;
+                a[i + k] = u + v; a[i + k + len / 2] = u - v;
+            }
+        }
+    }
+    if (inverse) for (auto& x : a) x /= (double) n;
+}
+
+inline int mixedPhaseLength (double fs) { int n = 1; while (n < 0.17 * fs) n <<= 1; return n; }   // ~85-95 ms latency
+
+inline std::vector<float> mixedPhaseIR (double fc, double fs)
+{
+    const int N = mixedPhaseLength (fs), D = N / 2, half = N / 2;
+    std::vector<float> out ((size_t) N, 0.0f);
+    if (fc <= 0) { out[(size_t) D] = 1.0f; return out; }   // SUB off: pure delay, latency unchanged
+
+    const Coeffs s0 = hpfSection (fc, 0, fs), s1 = hpfSection (fc, 1, fs);
+    std::vector<double> th ((size_t) half + 1);
+    for (int k = 0; k <= half; ++k)
+    {
+        const std::complex<double> z = std::polar (1.0, -2 * pi * (double) k / N);
+        auto H = [&] (const Coeffs& c) { return (c.b0 + c.b1 * z + c.b2 * z * z) / (1.0 + c.a1 * z + c.a2 * z * z); };
+        th[(size_t) k] = std::arg (H (s0) * H (s1));
+    }
+    // unwrap from Nyquist down, 0 at Nyquist
+    for (int k = half - 1; k >= 0; --k)
+    {
+        double d = th[(size_t) k] - th[(size_t) k + 1];
+        while (d > pi) { th[(size_t) k] -= 2 * pi; d -= 2 * pi; }
+        while (d < -pi) { th[(size_t) k] += 2 * pi; d += 2 * pi; }
+    }
+    const double off = th[(size_t) half];
+    const double f1 = 0.5 * fc, f2 = std::max (50.0, 1.2 * fc);
+    std::vector<std::complex<double>> T ((size_t) half + 1), buf ((size_t) N);
+    for (int k = 0; k <= half; ++k)
+    {
+        const double f = (double) k * fs / N;
+        const double x = f <= f1 ? 0.0 : std::clamp (std::log (f / f1) / std::log (f2 / f1), 0.0, 1.0);
+        const double w = 0.5 - 0.5 * std::cos (pi * x);
+        T[(size_t) k] = std::polar (1.0, -w * (th[(size_t) k] - off) - 2 * pi * f * D / fs);
+    }
+    std::vector<double> win ((size_t) N);
+    for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5 - 0.5 * std::cos (2 * pi * i / (N - 1));
+    auto toIR = [&]
+    {
+        for (int k = 0; k <= half; ++k) buf[(size_t) k] = T[(size_t) k];
+        for (int k = 1; k < half; ++k) buf[(size_t) (N - k)] = std::conj (T[(size_t) k]);
+        buf[0] = buf[0].real(); buf[(size_t) half] = buf[(size_t) half].real();
+        fftInPlace (buf, true);
+        for (int i = 0; i < N; ++i) buf[(size_t) i] = buf[(size_t) i].real() * win[(size_t) i];
+    };
+    for (int it = 0; it < 6; ++it)
+    {
+        toIR();
+        fftInPlace (buf, false);
+        for (int k = 0; k <= half; ++k) T[(size_t) k] /= std::max (1e-3, std::abs (buf[(size_t) k]));
+    }
+    toIR();
+    for (int i = 0; i < N; ++i) out[(size_t) i] = (float) buf[(size_t) i].real();
+    return out;
+}
+
 enum class Kind { lowShelf, highShelf, bell, lowCut, highCut };
 
 // Q of the bells: proportional to the gain, the tightening starts above ~3 dB

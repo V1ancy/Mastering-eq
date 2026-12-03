@@ -47,7 +47,7 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(DvianceEQ
-    PRIVATE DvianceEQFonts juce::juce_audio_processors Threads::Threads
+    PRIVATE DvianceEQFonts juce::juce_audio_processors juce::juce_dsp Threads::Threads
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
 option(DEQ_TESTS "Build offline test tools" OFF)
@@ -55,5 +55,5 @@ if(DEQ_TESTS)
     juce_add_console_app(DvianceEQSnapshot PRODUCT_NAME "DvianceEQSnapshot")
     target_sources(DvianceEQSnapshot PRIVATE tests/snapshot.cpp)
     target_compile_definitions(DvianceEQSnapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-    target_link_libraries(DvianceEQSnapshot PRIVATE DvianceEQ DvianceEQFonts juce::juce_audio_processors)
+    target_link_libraries(DvianceEQSnapshot PRIVATE DvianceEQ DvianceEQFonts juce::juce_audio_processors juce::juce_dsp)
 endif()

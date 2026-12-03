@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include "Engine.h"
 
 namespace ids
@@ -12,7 +13,7 @@ inline juce::String sw (int c, int b)   { return "sw" + juce::String (c) + juce:
 inline juce::String cut (int c, int b)  { return "cut" + juce::String (c) + juce::String (b); }
 }
 
-class DvianceEqProcessor : public juce::AudioProcessor
+class DvianceEqProcessor : public juce::AudioProcessor, private juce::AsyncUpdater
 {
 public:
     DvianceEqProcessor();
@@ -58,6 +59,15 @@ public:
 
 private:
     void updateEngineParams();
+    void handleAsyncUpdate() override;   // SUB mixed phase: IR design + latency, on the message thread
+    void loadMixedPhaseIR (int hpfIndex);
+
+    // SUB mixed phase: phase-correction FIR, zero-latency partitioned convolution (the latency
+    // is the pure delay inside the IR, reported to the host)
+    juce::dsp::Convolution subPhase { juce::dsp::Convolution::NonUniform { 512 } };
+    double sr = 48000;
+    std::atomic<int> loadedHpf { -1 }, wantedHpf { 0 };
+    std::atomic<bool> mixedOn { false }, latencyIsMixed { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DvianceEqProcessor)
 };
