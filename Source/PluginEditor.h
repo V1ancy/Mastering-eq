@@ -94,6 +94,9 @@ private:
     LedButton warmBtn { "WARM", ui::ledBlue, false }, msBtn { "M/S", ui::ledBlue, false },
               linkBtn { "LINK", ui::ledWhite, false }, matchBtn { "MATCH", ui::ledAmber, false };
     std::unique_ptr<ButtonAtt> warmAtt, msAtt, linkAtt, matchAtt;
+    juce::ComboBox calBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> calAtt;
+    float heatShown = 0;
 
     juce::ComboBox presetBox;
     juce::TextButton abBtn[2], copyBtn, bypassBtn { "Bypass" }, tipsBtn { "Tips" };

@@ -308,7 +308,13 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
     msAtt = std::make_unique<ButtonAtt> (proc.apvts, "ms", msBtn);
     linkAtt = std::make_unique<ButtonAtt> (proc.apvts, "link", linkBtn);
     matchAtt = std::make_unique<ButtonAtt> (proc.apvts, "match", matchBtn);
-    setTip (warmBtn, String::fromUTF8 ("Warm : étage de sortie coloré (limitation de slew et harmoniques classe A, suréchantillonné). Éteint, le trajet reste neutre."));
+    setTip (warmBtn, String::fromUTF8 ("Warm : étage de sortie coloré (limitation de slew et harmoniques classe A, suréchantillonné). La LED de chauffe : vert = zone idéale, jaune = ça travaille, rouge = trop. Éteint, le trajet reste neutre."));
+    calBox.setLookAndFeel (&pillLook);
+    for (int i = 0; i < deq::numWarmCal; ++i) calBox.addItem (String ("CAL ") + utf (deq::gainLabel (deq::warmCalTable()[i])), i + 1);
+    calBox.setJustificationType (Justification::centred);
+    addAndMakeVisible (calBox);
+    calAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "warmcal", calBox);
+    setTip (calBox, String::fromUTF8 ("Calibration du Warm : niveau numérique qui vaut 0 dBu analogique. Plus il est bas (−21, −24), plus l'étage chauffe à niveau égal ; le volume ne change pas. Se règle une fois selon le niveau de tes mixs."));
     setTip (msBtn, String::fromUTF8 ("M/S : le canal gauche traite le Mid, le droit le Side."));
     setTip (linkBtn, String::fromUTF8 ("Link : les deux canaux partagent les mêmes réglages."));
     setTip (matchBtn, String::fromUTF8 ("Gain match : compense lentement la différence de niveau pour comparer à volume égal."));
@@ -365,6 +371,7 @@ DvianceEqView::DvianceEqView (DvianceEqProcessor& p) : proc (p)
 DvianceEqView::~DvianceEqView()
 {
     presetBox.setLookAndFeel (nullptr);
+    calBox.setLookAndFeel (nullptr);
     for (auto& b : abBtn) b.setLookAndFeel (nullptr);
     for (auto* b : { &copyBtn, &bypassBtn, &tipsBtn }) b->setLookAndFeel (nullptr);
 }
@@ -432,6 +439,7 @@ void DvianceEqView::resized()
     msBtn.setBounds (840 - bw / 2, 272, bw, bh);
     linkBtn.setBounds (760 - bw / 2, 322, bw, bh);
     matchBtn.setBounds (840 - bw / 2, 322, bw, bh);
+    calBox.setBounds (746, 392, 108, 22);
 
     // tilt bar centred over the capsule
     tiltBar.setBounds (560, 14, 480, 34);
@@ -580,6 +588,25 @@ void DvianceEqView::paint (Graphics& g)
         g.drawText (utf (deq::gainLabel (std::round (gmShown * 10.0f) / 10.0f, true)), Rectangle<float> (740, 372, 120, 14), Justification::centred, false);
     }
 
+    // Warm heat LED, between WARM and M/S
+    {
+        const Point<float> c (800, 286);
+        const bool on = param ("warm") > 0.5f;
+        Colour col (0xff6b6863);
+        if (on)
+        {
+            const float h = heatShown;   // 0.5 = -18 cal at the reference, 1.0 = top of the sweet spot
+            col = h < 0.7f ? Colour (0xff4fc06a).withMultipliedBrightness (0.55f + 0.45f * jlimit (0.0f, 1.0f, h / 0.7f))
+                : h < 1.0f ? Colour (0xff4fc06a).interpolatedWith (Colour (0xffe8c33a), (h - 0.7f) / 0.3f)
+                           : Colour (0xffe8c33a).interpolatedWith (ui::ledRed, jlimit (0.0f, 1.0f, (h - 1.0f) / 0.4f));
+            g.setColour (col.withAlpha (0.35f)); g.fillEllipse (c.x - 7, c.y - 7, 14, 14);
+        }
+        g.setColour (col); g.fillEllipse (c.x - 3.5f, c.y - 3.5f, 7, 7);
+        g.setColour (Colours::black.withAlpha (0.35f)); g.drawEllipse (c.x - 3.5f, c.y - 3.5f, 7, 7, 0.8f);
+        g.setFont (ui::font (6.5f, 2, 0.2f)); g.setColour (ui::capSub);
+        g.drawText ("HEAT", Rectangle<float> (780, 294, 40, 9), Justification::centred, false);
+    }
+
     // tips line
     const bool tips = param ("tips") > 0.5f;
     g.setFont (ui::font (10.0f, 1, 0.04f));
@@ -601,6 +628,9 @@ void DvianceEqView::timerCallback()
     const bool ms = param ("ms") > 0.5f, link = param ("link") > 0.5f;
     if (link != lastLink) attachChannels();
     if (ms != lastMs || link != lastLink) { lastMs = ms; lastLink = link; repaint (0, 0, baseW, 60); }
+
+    const float heat = proc.engine.warmHeat();
+    if (std::abs (heat - heatShown) > 0.02f) { heatShown = heat; repaint (780, 276, 40, 30); }
 
     const float gm = proc.engine.gainMatchDb();
     if (param ("match") > 0.5f && std::abs (gm - gmShown) > 0.05f) { gmShown = gm; repaint (720, 368, 160, 20); }

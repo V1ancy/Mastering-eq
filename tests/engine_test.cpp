@@ -165,6 +165,46 @@ int main()
         CHECK (worst < 0.05, "tilt mirror %.3f", worst);
     }
 
+    // 6d. low shelf corner slides down with the boost: the -3 dB-from-full point of a +12 dB
+    //     shelf sits lower than the same point (relative) of a +3 dB shelf, cut stays the mirror
+    {
+        auto halfPoint = [] (double g)
+        {
+            const Coeffs c = design (Kind::lowShelf, 100, g, false, 48000, 0.62, true);
+            for (double f = 10; f < 2000; f *= 1.005) if (c.magDb (f, 48000) < 0.5 * g) return f;
+            return 2000.0;
+        };
+        const double f3 = halfPoint (3), f12 = halfPoint (12), f15 = halfPoint (15);
+        std::printf ("low shelf 100 Hz half-gain point: %.0f Hz @+3, %.0f Hz @+12, %.0f Hz @+15\n", f3, f12, f15);
+        CHECK (f12 < f3 * 0.85 && f15 < f12, "low shelf corner does not slide (%.0f / %.0f / %.0f)", f3, f12, f15);
+        const Coeffs up = design (Kind::lowShelf, 100, 12, false, 48000, 0.62, true), dn = design (Kind::lowShelf, 100, -12, false, 48000, 0.62, true);
+        double worst = 0; for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (up.magDb (f, 48000) + dn.magDb (f, 48000)));
+        CHECK (worst < 0.05, "sliding low shelf mirror %.3f", worst);
+    }
+
+    // 6e. Warm calibration: a hotter calibration (-24 dBFS = 0 dBu) works the stage harder than a
+    //     cooler one (-12), at the same output level
+    {
+        auto run = [] (int cal, double& heat)
+        {
+            Warm w; w.prepare (48000); w.setCal (warmCalTable()[cal]);
+            const int n = 48000; double s = 0, c = 0, res = 0, tot = 0; std::vector<double> y (n);
+            for (int i = 0; i < n; ++i) y[i] = w.tick (0.5 * std::sin (2 * pi * 5000 * i / 48000.0));
+            for (int i = n / 2; i < n; ++i) { s += y[i] * std::sin (2 * pi * 5000 * i / 48000.0); c += y[i] * std::cos (2 * pi * 5000 * i / 48000.0); }
+            s *= 2.0 / (n / 2); c *= 2.0 / (n / 2);
+            for (int i = n / 2; i < n; ++i) { const double f = s * std::sin (2 * pi * 5000 * i / 48000.0) + c * std::cos (2 * pi * 5000 * i / 48000.0); res += (y[i] - f) * (y[i] - f); tot += f * f; }
+            heat = w.heat;
+            return std::make_pair (100 * std::sqrt (res / tot), 20 * std::log10 (std::sqrt (s * s + c * c) / 0.5));
+        };
+        double hCool, hStd, hHot;
+        auto cool = run (0, hCool), std18 = run (warmCalDefault, hStd), hot = run (4, hHot);
+        std::printf ("warm cal -12 / -18 / -24 dBFS: THD+N %.3f / %.3f / %.3f %%, gain %+.2f / %+.2f / %+.2f dB, heat %.2f / %.2f / %.2f\n",
+                     cool.first, std18.first, hot.first, cool.second, std18.second, hot.second, hCool, hStd, hHot);
+        CHECK (cool.first < std18.first && std18.first < hot.first, "warm calibration does not change the drive");
+        CHECK (std::abs (cool.second) < 0.5 && std::abs (std18.second) < 0.7, "warm calibration changes the level");
+        CHECK (std::abs (hStd - 0.5) < 0.02 && hHot > hStd && hCool < hStd, "warm heat meter");
+    }
+
     // 7. Warm: transparent-ish at low level / low frequency, THD rises with level and frequency, no aliasing blow-up
     {
         auto thd = [] (double level, double f, double fs)
