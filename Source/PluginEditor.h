@@ -92,6 +92,8 @@ private:
 
     StepBar tiltBar { "TILT", true }, hpfBar { "SUB", false }, lpfBar { "ULTRA", false };
     std::unique_ptr<SliderAtt> tiltAtt, hpfAtt, lpfAtt;
+    juce::TextButton subMixBtn { juce::String::fromUTF8 ("MIXTE") };
+    std::unique_ptr<ButtonAtt> subMixAtt;
 
     StepKnob outKnob, mixKnob;
     std::unique_ptr<SliderAtt> outAtt, mixAtt;

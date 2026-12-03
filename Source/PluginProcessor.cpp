@@ -15,7 +15,7 @@ MasteringEqProcessor::MasteringEqProcessor()
 {
 }
 
-MasteringEqProcessor::~MasteringEqProcessor() {}
+MasteringEqProcessor::~MasteringEqProcessor() { cancelPendingUpdate(); }
 
 juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::createLayout()
 {
@@ -59,6 +59,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::create
     for (int i = 0; i < deq::numLpf; ++i) lpfs.add (i == 0 ? String ("Off") : String::fromUTF8 (deq::freqLabelLong (deq::lpfTable()[i]).c_str()));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "hpf", 1 }, "Sub Filter", hpfs, 0));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "lpf", 1 }, "Ultra Filter", lpfs, 0));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "submix", 1 }, "Sub Mixed Phase", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "bypass", 1 }, "Bypass", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "tips", 1 }, "Tips", true));
     return layout;
@@ -92,11 +93,39 @@ void MasteringEqProcessor::updateEngineParams()
     engine.setParams (p);
 }
 
-void MasteringEqProcessor::prepareToPlay (double sampleRate, int)
+void MasteringEqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    sr = sampleRate;
     engine.prepare (sampleRate);
     updateEngineParams();
-    setLatencySamples (0);
+    subPhase.prepare ({ sampleRate, (juce::uint32) juce::jmax (1, samplesPerBlock), 2 });
+    const int h = (int) apvts.getRawParameterValue ("hpf")->load();
+    loadMixedPhaseIR (h);
+    const bool mixed = apvts.getRawParameterValue ("submix")->load() > 0.5f;
+    mixedOn.store (mixed); latencyIsMixed.store (mixed);
+    setLatencySamples (mixed ? deq::mixedPhaseLength (sampleRate) / 2 : 0);
+}
+
+void MasteringEqProcessor::loadMixedPhaseIR (int hpfIndex)
+{
+    const double fc = deq::hpfTable()[juce::jlimit (0, deq::numHpf - 1, hpfIndex)];
+    const auto ir = deq::mixedPhaseIR (fc, sr);
+    juce::AudioBuffer<float> b (1, (int) ir.size());
+    b.copyFrom (0, 0, ir.data(), (int) ir.size());
+    subPhase.loadImpulseResponse (std::move (b), sr, juce::dsp::Convolution::Stereo::no, juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::no);
+    loadedHpf.store (hpfIndex);
+}
+
+void MasteringEqProcessor::handleAsyncUpdate()
+{
+    const int h = wantedHpf.load();
+    if (h != loadedHpf.load()) loadMixedPhaseIR (h);
+    const bool mixed = mixedOn.load();
+    if (mixed != latencyIsMixed.load())
+    {
+        latencyIsMixed.store (mixed);
+        setLatencySamples (mixed ? deq::mixedPhaseLength (sr) / 2 : 0);
+    }
 }
 
 bool MasteringEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -111,6 +140,18 @@ void MasteringEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     juce::ScopedNoDenormals noDenormals;
     updateEngineParams();
     const int n = buffer.getNumSamples();
+
+    // SUB mixed phase: correction FIR before the EQ (everything up to the Warm stage is linear,
+    // so the order does not change the result)
+    const bool mixed = apvts.getRawParameterValue ("submix")->load() > 0.5f;
+    const int h = (int) apvts.getRawParameterValue ("hpf")->load();
+    wantedHpf.store (h);
+    if (mixed != mixedOn.load() || (mixed && h != loadedHpf.load())) { mixedOn.store (mixed); triggerAsyncUpdate(); }
+    if (mixed && buffer.getNumChannels() > 0)
+    {
+        juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) juce::jmin (2, buffer.getNumChannels()), (size_t) n);
+        subPhase.process (juce::dsp::ProcessContextReplacing<float> (block));
+    }
     if (buffer.getNumChannels() >= 2) engine.process (buffer.getWritePointer (0), buffer.getWritePointer (1), n);
     else if (buffer.getNumChannels() == 1) engine.process (buffer.getWritePointer (0), nullptr, n);
 }
@@ -156,7 +197,7 @@ void MasteringEqProcessor::applyPreset (int index)
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
         {
             const auto id = ranged->getParameterID();
-            if (id == "tips" || id == "bypass" || id == "warmcal") continue;   // calibration is a studio setting, not part of a preset
+            if (id == "tips" || id == "bypass" || id == "warmcal" || id == "submix") continue;   // calibration is a studio setting, not part of a preset
             ranged->beginChangeGesture();
             ranged->setValueNotifyingHost (ranged->getDefaultValue());
             ranged->endChangeGesture();

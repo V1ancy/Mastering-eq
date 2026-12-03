@@ -310,6 +310,11 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     hpfAtt = std::make_unique<SliderAtt> (proc.apvts, "hpf", hpfBar);
     lpfAtt = std::make_unique<SliderAtt> (proc.apvts, "lpf", lpfBar);
     hpfBar.setDoubleClickReturnValue (true, 0);
+    subMixBtn.setLookAndFeel (&pillLook);
+    subMixBtn.setClickingTogglesState (true);
+    addAndMakeVisible (subMixBtn);
+    subMixAtt = std::make_unique<ButtonAtt> (proc.apvts, "submix", subMixBtn);
+    setTip (subMixBtn, String::fromUTF8 ("Phase mixte pour le SUB : annule la rotation de phase du coupe-bas au-dessus de 50 Hz (le grave de la 808 reste calé sur ses harmoniques). Ajoute environ 85 ms de latence, compensée par le DAW."));
     lpfBar.setDoubleClickReturnValue (true, 0);
     setTip (hpfBar, String::fromUTF8 ("Coupe-bas infrasonique, en tout début de chaîne : Off ou de 8 à 30 Hz (point à −3 dB), pente fixe de 24 dB/octave, sans latence. Retire l'inaudible qui mange la marge du limiteur."));
     setTip (lpfBar, String::fromUTF8 ("Coupe-haut ultrasonique, en fin d'EQ avant le Warm : Off ou de 16 à 30 kHz (point à −3 dB), 24 dB/octave. Les réglages au-delà de ce que permet la fréquence d'échantillonnage restent inactifs."));
@@ -385,6 +390,7 @@ MasteringEqView::~MasteringEqView()
     presetBox.setLookAndFeel (nullptr);
     calBox.setLookAndFeel (nullptr);
     for (auto& b : abBtn) b.setLookAndFeel (nullptr);
+    subMixBtn.setLookAndFeel (nullptr);
     for (auto* b : { &copyBtn, &bypassBtn, &tipsBtn }) b->setLookAndFeel (nullptr);
 }
 
@@ -455,7 +461,8 @@ void MasteringEqView::resized()
 
     // tilt bar centred over the capsule, sub / ultra filters in the bottom corners
     tiltBar.setBounds (560, 14, 480, 34);
-    hpfBar.setBounds (40, 456, 380, 34);
+    hpfBar.setBounds (40, 456, 320, 34);
+    subMixBtn.setBounds (364, 460, 64, 26);
     lpfBar.setBounds (baseW - 40 - 380, 456, 380, 34);
 
     presetBox.setBounds (40, 18, 170, 26);

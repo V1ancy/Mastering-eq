@@ -47,7 +47,7 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(MasteringEQ
-    PRIVATE MasteringEQFonts juce::juce_audio_processors Threads::Threads
+    PRIVATE MasteringEQFonts juce::juce_audio_processors juce::juce_dsp Threads::Threads
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
 option(DEQ_TESTS "Build offline test tools" OFF)
@@ -55,5 +55,5 @@ if(DEQ_TESTS)
     juce_add_console_app(MasteringEQSnapshot PRODUCT_NAME "MasteringEQSnapshot")
     target_sources(MasteringEQSnapshot PRIVATE tests/snapshot.cpp)
     target_compile_definitions(MasteringEQSnapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-    target_link_libraries(MasteringEQSnapshot PRIVATE MasteringEQ MasteringEQFonts juce::juce_audio_processors)
+    target_link_libraries(MasteringEQSnapshot PRIVATE MasteringEQ MasteringEQFonts juce::juce_audio_processors juce::juce_dsp)
 endif()
