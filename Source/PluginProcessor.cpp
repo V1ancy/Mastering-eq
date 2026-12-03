@@ -44,6 +44,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::create
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "link", 1 }, "Link", true));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "ms", 1 }, "M/S", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "warm", 1 }, "Warm", false));
+    StringArray cals;
+    for (int i = 0; i < deq::numWarmCal; ++i) cals.add (String::fromUTF8 (("0 dBu = " + deq::gainLabel (deq::warmCalTable()[i]) + " dBFS").c_str()));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "warmcal", 1 }, "Warm Calibration", cals, deq::warmCalDefault));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "match", 1 }, "Gain Match", false));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "solo", 1 }, "Solo", StringArray { "Off", "Low", "Bottom", "Middle", "Top", "High" }, 0));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "out", 1 }, "Output", NormalisableRange<float> (-12, 12, 0.5f), 0.0f, db));
@@ -72,6 +75,7 @@ void MasteringEqProcessor::updateEngineParams()
     p.link = v ("link") > 0.5f;
     p.ms = v ("ms") > 0.5f;
     p.warm = v ("warm") > 0.5f;
+    p.warmCal = (int) v ("warmcal");
     p.gainMatch = v ("match") > 0.5f;
     p.bypass = v ("bypass") > 0.5f;
     p.solo = (int) v ("solo") - 1;
@@ -145,7 +149,7 @@ void MasteringEqProcessor::applyPreset (int index)
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
         {
             const auto id = ranged->getParameterID();
-            if (id == "tips" || id == "bypass") continue;
+            if (id == "tips" || id == "bypass" || id == "warmcal") continue;   // calibration is a studio setting, not part of a preset
             ranged->beginChangeGesture();
             ranged->setValueNotifyingHost (ranged->getDefaultValue());
             ranged->endChangeGesture();

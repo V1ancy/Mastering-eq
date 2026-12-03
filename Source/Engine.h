@@ -192,8 +192,17 @@ inline double cutQ (double gainDb)
     return std::max (0.7071, std::pow (10.0, gainDb / 20.0) * 0.8);
 }
 
-inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double shelfQ = 0.62)
+// Low shelf: the corner slides down as the boost grows (passive-EQ behaviour, cf. Flavour MTC),
+// so a big boost goes into the sub instead of thickening the low mids. Nothing below 3 dB,
+// half an octave lower at 15 dB. The cut is the exact mirror, so it follows the same corner.
+inline double lowShelfCorner (double f0, double gainDb)
 {
+    return f0 * std::pow (2.0, -0.5 * std::max (0.0, std::abs (gainDb) - 3.0) / 12.0);
+}
+
+inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double shelfQ = 0.62, bool slidingLow = false)
+{
+    if (slidingLow && k == Kind::lowShelf) f0 = lowShelfCorner (f0, gainDb);
     const double w = 2 * pi * f0;
     const double A = std::pow (10.0, gainDb / 40.0), sA = std::sqrt (A);
     switch (k)
@@ -302,7 +311,7 @@ inline bool stable (const Coeffs& c) { return std::abs (c.a2) < 0.99999 && std::
 
 // full design: matched-z first, least-squares search when it misses by more than 0.25 dB.
 // Cuts of bells and shelves are the exact inverse of the matching boost (perfect mirror).
-inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs, double shelfQ = 0.62)
+inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs, double shelfQ = 0.62, bool slidingLow = false)
 {
     const double nyq = 0.5 * fs;
     if ((k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && gainDb == 0) return {};
@@ -311,15 +320,16 @@ inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs, 
     const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && gainDb < 0;
     const double g = mirror ? -gainDb : gainDb;
     // the proportional Q follows |gain|, so the boost prototype with the same Q is the exact mirror
-    const Analog h = analogFor (k, f0, g, narrow, shelfQ);
+    const Analog h = analogFor (k, f0, g, narrow, shelfQ, slidingLow);
     const double fmax = std::min (20000.0, 0.45 * fs);
-    Coeffs c = matchAnalog (h, fs, 2 * pi * std::min (f0, 0.42 * fs));
+    const double fm = (slidingLow && k == Kind::lowShelf) ? lowShelfCorner (f0, g) : f0;
+    Coeffs c = matchAnalog (h, fs, 2 * pi * std::min (fm, 0.42 * fs));
     if (fitError (c, h, fs, fmax) > 0.25) c = fitSearch (h, fs, fmax, c);
     if (mirror)
     {
         const Coeffs inv = invert (c);
         if (stable (inv)) return inv;
-        return matchAnalog (analogFor (k, f0, gainDb, narrow, shelfQ), fs, 2 * pi * std::min (f0, 0.42 * fs));
+        return matchAnalog (analogFor (k, f0, gainDb, narrow, shelfQ, slidingLow), fs, 2 * pi * std::min (fm, 0.42 * fs));
     }
     return c;
 }
@@ -403,10 +413,19 @@ struct HalfBand   // 2x up/down with two allpass chains (elliptic, ~-90 dB stopb
     void reset() { std::memset (xa, 0, sizeof xa); std::memset (ya, 0, sizeof ya); std::memset (xb, 0, sizeof xb); std::memset (yb, 0, sizeof yb); prevB = 0; }
 };
 
+// Calibration: which digital level counts as the analogue 0 dBu (like the 0 VU choice of the
+// Flavour MTC). The stage is driven by (-18 - cal) dB and given back the same amount, so the
+// level does not move, only how hard the stage works. Heat = smoothed peak of the drive,
+// 1.0 = +18 dBu equivalent, where the slew limit reaches 6 kHz.
+inline const double* warmCalTable() { static const double t[5] = { -12, -15, -18, -21, -24 }; return t; }
+constexpr int numWarmCal = 5, warmCalDefault = 2;
+
 struct Warm
 {
     HalfBand up1, up2, dn1, dn2;
     double y = 0, slewMax = 0.1, dcX = 0, dcY = 0, dcR = 0.9999;
+    double drive = 1, heat = 0, heatDecay = 0.9999;
+    void setCal (double calDbfs) { drive = std::pow (10.0, (-18.0 - calDbfs) / 20.0); }
 
     void prepare (double fs)
     {
@@ -415,9 +434,10 @@ struct Warm
         const double fsOs = 4 * fs;
         slewMax = 2 * pi * 6000.0 / fsOs;          // max step per oversampled sample for a full-scale sine
         dcR = std::exp (-2 * pi * 4.0 / fs);
+        heatDecay = std::exp (-1.0 / (0.3 * fs));
         reset();
     }
-    void reset() { up1.reset(); up2.reset(); dn1.reset(); dn2.reset(); y = 0; dcX = dcY = 0; }
+    void reset() { up1.reset(); up2.reset(); dn1.reset(); dn2.reset(); y = 0; dcX = dcY = 0; heat = 0; }
 
     inline double shape (double x)
     {
@@ -431,6 +451,8 @@ struct Warm
     inline double tick (double x)
     {
         double a, b, s[4];
+        x *= drive;
+        heat = std::max (std::abs (x), heat * heatDecay);
         up1.up (x, a, b);
         up2.up (a, s[0], s[1]);
         up2.up (b, s[2], s[3]);
@@ -441,7 +463,7 @@ struct Warm
         // remove the DC created by the asymmetric curve
         const double hp = out - dcX + dcR * dcY;
         dcX = out; dcY = hp;
-        return hp;
+        return hp / drive;
     }
 };
 
@@ -461,6 +483,7 @@ struct Params
     bool link = true, ms = false, warm = false, gainMatch = false, bypass = false;
     int solo = -1;                 // band index or -1
     int tilt = tiltZero;           // tilt bar, same on both channels
+    int warmCal = warmCalDefault;  // Warm calibration index (dBFS for 0 dBu)
     double outDb = 0, mix = 1;
 };
 
@@ -488,7 +511,7 @@ public:
                         for (int gi = 0; gi < numGain; ++gi)
                         {
                             const double g = gainTable()[gi];
-                            table[b][v][fi][gi] = design (k, freqTable (b)[fi], (cut && ! filter) ? -g : g, sw, sr);
+                            table[b][v][fi][gi] = design (k, freqTable (b)[fi], (cut && ! filter) ? -g : g, sw, sr, 0.62, true);
                         }
                 }
             for (int ti = 0; ti < numTilt && ! stopFlag.load(); ++ti)
@@ -515,6 +538,8 @@ public:
     void waitForTable() { if (worker.joinable()) worker.join(); }
     int latency() const { return 0; }   // the IIR oversampler adds only phase shift, no fixed delay
     float gainMatchDb() const { return (float) (20 * std::log10 (gmGain)); }
+    // Warm heat, 1.0 = top of the sweet spot (+18 dBu equivalent); 0 when Warm is off
+    float warmHeat() const { return p.warm ? (float) std::max (warm[0].heat, warm[1].heat) : 0.0f; }
     float levelIn (int c) const { return (float) meterIn[c]; }
     float levelOut (int c) const { return (float) meterOut[c]; }
 
@@ -677,7 +702,7 @@ private:
                 if (needs)
                 {
                     if (tableReady.load()) co = table[b][(cp.sw[b] ? 1 : 0) + (cp.cut[b] ? 2 : 0)][fi][gi];
-                    else co = fastDesign (k, f, g, cp.sw[b]);
+                    else co = fastDesign (k, f, g, cp.sw[b], 0.62, true);
                 }
                 if (! finite (co) || ! stable (co)) co = Coeffs {};   // safety net: never let a bad section reach the audio
                 const bool on = needs && ! co.isIdentity();
@@ -712,13 +737,15 @@ private:
             }
             for (auto& s : soloF) if (s.c != bp) { s.c = bp; }
         }
+        for (auto& w : warm) w.setCal (warmCalTable()[std::clamp (q.warmCal, 0, numWarmCal - 1)]);
         outT = std::pow (10.0, q.outDb / 20.0);
         mixT = std::clamp (q.mix, 0.0, 1.0);
         if (first) { outGain = outT; mixS = mixT; bypassMix = q.bypass ? 1.0 : 0.0; }
     }
 
-    Coeffs fastDesign (Kind k, double f, double g, bool narrow, double shelfQ = 0.62) const
+    Coeffs fastDesign (Kind k, double f, double g, bool narrow, double shelfQ = 0.62, bool slidingLow = false) const
     {
+        if (slidingLow && k == Kind::lowShelf) f = lowShelfCorner (f, g);
         if ((k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g == 0) return {};
         if (k == Kind::highCut && f >= 0.49 * fs && g <= 0) return {};
         const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g < 0;
