@@ -8,7 +8,7 @@ Topologie : les bandes en boost sont additionnées en parallèle (comme les pass
 deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut et les filtres passent en série,
 en miroir exact du boost.
 Warm (interrupteur) : étage de sortie suréchantillonné x4, limitation de slew et harmoniques classe A.
-Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Mix, Link, bypass par bande, solo, A/B.
+Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Link, bypass par bande, solo, A/B.
 
 Les filtres sont calculés par appariement de magnitude sur les prototypes analogiques : les courbes gardent leur forme
 jusqu'à Nyquist, sans écrasement dans l'aigu (shelf jusqu'à 35 kHz).

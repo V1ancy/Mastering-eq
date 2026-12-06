@@ -95,8 +95,8 @@ private:
     juce::TextButton subMixBtn { juce::String::fromUTF8 ("MIXTE") };
     std::unique_ptr<ButtonAtt> subMixAtt;
 
-    StepKnob outKnob, mixKnob;
-    std::unique_ptr<SliderAtt> outAtt, mixAtt;
+    StepKnob outKnob;
+    std::unique_ptr<SliderAtt> outAtt;
     LedButton warmBtn { "WARM", ui::ledBlue, false }, msBtn { "M/S", ui::ledBlue, false },
               linkBtn { "LINK", ui::ledWhite, false }, matchBtn { "MATCH", ui::ledAmber, false };
     std::unique_ptr<ButtonAtt> warmAtt, msAtt, linkAtt, matchAtt;

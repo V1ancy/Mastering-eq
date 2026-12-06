@@ -1,7 +1,7 @@
 import os, sys
 from manlib import Manual
 
-m = Manual("Mastering EQ", "0.1.1",
+m = Manual("Mastering EQ", "0.1.2",
            "EQ de mastering musical à crans, deux canaux, inspiré de l'Elysia museq.",
            "VST3 (Windows, macOS).", accent="#2f5d46", header="#e3ece6")
 
@@ -22,7 +22,7 @@ m.h1("3. L'interface")
 m.p("La façade présente <b>deux canaux côte à côte</b>, gauche et droite, ou Mid et Side en mode M/S. Chaque canal a cinq "
     "bandes, du grave à l'aigu : <b>Low</b>, <b>Bottom</b>, <b>Middle</b>, <b>Top</b> et <b>High</b>. En haut de la façade, "
     "trois barres règlent le <b>Tilt</b>, le coupe-bas infrasonique <b>Sub</b> et le coupe-haut ultrasonique <b>Ultra</b>. "
-    "La section de sortie réunit Warm, sa calibration, Output, Mix et Gain match ; la barre d'outils, les presets, le "
+    "La section de sortie réunit Warm, sa calibration, Output et Gain match ; la barre d'outils, les presets, le "
     "comparateur A/B, Link, M/S, Bypass et Tips.")
 m.p("Survolez un réglage pour afficher son aide. Un double-clic sur un potard le ramène à sa valeur de départ.")
 
@@ -71,8 +71,7 @@ m.h1("7. Canaux, sortie et comparaison")
 m.p("<b>Link</b> (actif par défaut) fait partager les mêmes réglages aux deux canaux. Désactivez-le pour régler gauche et "
     "droite séparément. <b>M/S</b> fait traiter le Mid par le canal gauche et le Side par le canal droit : utile pour "
     "éclaircir le Side sans toucher à la voix, ou resserrer le grave du Side.")
-m.p("<b>Output</b> règle le niveau de sortie, de −12 à +12 dB par pas de 0,5 dB. <b>Mix</b> dose le signal égalisé et le "
-    "signal d'origine. <b>Gain match</b> compense lentement la différence de niveau, pour comparer à volume égal.")
+m.p("<b>Output</b> règle le niveau de sortie, de −12 à +12 dB par pas de 0,5 dB. <b>Gain match</b> compense lentement la différence de niveau, pour comparer à volume égal.")
 m.p("<b>Solo</b> fait entendre une seule bande, pour repérer ce qu'elle touche. <b>A et B</b> sont deux mémoires pour "
     "comparer des réglages, et le bouton de copie recopie la mémoire active dans l'autre. <b>Bypass</b> contourne tout le "
     "plugin, y compris la correction Sub mixed phase (le retard reste compensé), avec un fondu court et sans clic. "
@@ -96,7 +95,6 @@ m.table([
     ["Link", "Off / On", "On"],
     ["M/S", "Off / On", "Off"],
     ["Output", "−12 à +12 dB", "0 dB"],
-    ["Mix", "0 à 100 %", "100 %"],
     ["Gain match", "Off / On", "Off"],
 ], [55, 75, 40])
 
@@ -110,5 +108,5 @@ m.p("Bottom en Cut et Narrow vers 250 Hz, −1 à −2 dB, éventuellement Middl
 m.h2("Nettoyer le bas")
 m.p("Sub à 20 ou 25 Hz sur le master. Si le kick ou la 808 perd son impact, essayez l'option de phase mixte.")
 m.space(16)
-m.sm("Mastering EQ 0.1.1 — Dietcoke audio. Police Inter (SIL Open Font License). Construit avec JUCE.")
+m.sm("Mastering EQ 0.1.2 — Dietcoke audio. Police Inter (SIL Open Font License). Construit avec JUCE.")
 m.build(sys.argv[1])

@@ -2,7 +2,7 @@
 //
 // Five stepped bands per channel (Low shelf/cut, Bottom, Middle, Top bells, High shelf/cut),
 // two channels (L/R or M/S), a linear tilt bar with flat edges, optional Warm output stage (slew limiting + gentle class-A
-// harmonics, 4x oversampled), gain match, output and mix.
+// harmonics, 4x oversampled), gain match and output.
 //
 // Filters: analog prototypes turned into digital biquads by magnitude matching
 // (poles by matched-z, numerator fitted on |H|^2 at DC, Nyquist and a third point), so the
@@ -606,7 +606,7 @@ struct Params
     int warmCal = warmCalDefault;  // Warm calibration index (dBFS for 0 dBu)
     int hpf = 0;                   // infrasonic high-pass index, 0 = off
     int lpf = 0;                   // ultrasonic low-pass index, 0 = off
-    double outDb = 0, mix = 1;
+    double outDb = 0;
 };
 
 class Engine
@@ -649,7 +649,7 @@ public:
         lpfIdx = -1;
         for (auto& w : warm) w.prepare (fs);
         for (auto& s : soloF) s.reset();
-        gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1; mixS = 1;
+        gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1;
         gmCoef = std::exp (-1.0 / (2.5 * fs));
         smCoef = std::exp (-1.0 / (0.02 * fs));
         msStep = 1.0 / (0.005 * fs);
@@ -772,10 +772,6 @@ public:
                 wa = soloF[0].tick (wa);
                 if (stereo) wb = soloF[1].tick (wb);
             }
-
-            // mix (dry/wet of the EQ only, before the output stage: no latency issue)
-            mixS = mixT + (mixS - mixT) * smCoef;
-            if (mixS < 0.99999) { wa = a + (wa - a) * mixS; wb = b + (wb - b) * mixS; }
 
             double oL = wa, oR = wb;
             if (useMs && stereo) { oL = wa + wb; oR = wa - wb; }
@@ -959,8 +955,7 @@ private:
         }
         for (auto& w : warm) w.setCal (warmCalTable()[std::clamp (q.warmCal, 0, numWarmCal - 1)]);
         outT = std::pow (10.0, q.outDb / 20.0);
-        mixT = std::clamp (q.mix, 0.0, 1.0);
-        if (first) { outGain = outT; mixS = mixT; bypassMix = q.bypass ? 1.0 : 0.0; }
+        if (first) { outGain = outT; bypassMix = q.bypass ? 1.0 : 0.0; }
     }
 
     Coeffs fastDesign (Kind k, double f, double g, bool narrow, double shelfQ = 0.62, bool slidingLow = false) const
@@ -990,7 +985,7 @@ private:
     bool useMs = false, first = true, msPending = false;
     double msFade = 1, msStep = 0.004;
     double gmIn = 1e-6, gmOut = 1e-6, gmGain = 1, gmCoef = 0.9999;
-    double outGain = 1, outT = 1, mixS = 1, mixT = 1, smCoef = 0.999, bypassMix = 0;
+    double outGain = 1, outT = 1, smCoef = 0.999, bypassMix = 0;
     double meterIn[2] {}, meterOut[2] {};
 };
 } // namespace deq

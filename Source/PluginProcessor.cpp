@@ -40,7 +40,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::create
         }
 
     auto db = AudioParameterFloatAttributes().withLabel ("dB");
-    auto pct = AudioParameterFloatAttributes().withLabel ("%");
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "link", 1 }, "Link", true));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "ms", 1 }, "M/S", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "warm", 1 }, "Warm", false));
@@ -50,7 +49,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::create
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "match", 1 }, "Gain Match", false));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "solo", 1 }, "Solo", StringArray { "Off", "Low", "Bottom", "Middle", "Top", "High" }, 0));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "out", 1 }, "Output", NormalisableRange<float> (-12, 12, 0.5f), 0.0f, db));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "mix", 1 }, "Mix", NormalisableRange<float> (0, 100, 1), 100.0f, pct));
     StringArray tilts;
     for (int i = 0; i < deq::numTilt; ++i) tilts.add (String::fromUTF8 (deq::gainLabel (deq::tiltDb (i), true).c_str()));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "tilt", 1 }, "Tilt", tilts, deq::tiltZero));
@@ -86,7 +84,6 @@ void MasteringEqProcessor::updateEngineParams()
     p.bypass = v ("bypass") > 0.5f;
     p.solo = (int) v ("solo") - 1;
     p.outDb = v ("out");
-    p.mix = v ("mix") / 100.0;
     p.tilt = (int) v ("tilt");
     p.hpf = (int) v ("hpf");
     p.lpf = (int) v ("lpf");

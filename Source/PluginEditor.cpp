@@ -283,14 +283,9 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     };
     setupCenterKnob (outKnob, "out", { { 0, String::fromUTF8 ("−12") }, { 11, "0" }, { 22, "+12" } },
                      [this] { const float v = param ("out"); return std::make_pair (utf (deq::gainLabel (v)), String ("dB")); }, 0.0);
-    setupCenterKnob (mixKnob, "mix", { { 0, "0" }, { 22, "100" } },
-                     [this] { return std::make_pair (String ((int) param ("mix")), String ("%")); }, 100.0);
     outAtt = std::make_unique<SliderAtt> (proc.apvts, "out", outKnob);
-    mixAtt = std::make_unique<SliderAtt> (proc.apvts, "mix", mixKnob);
     outKnob.setDoubleClickReturnValue (true, 0.0);
-    mixKnob.setDoubleClickReturnValue (true, 100.0);
     setTip (outKnob, String::fromUTF8 ("Niveau de sortie, par pas de 0,5 dB."));
-    setTip (mixKnob, String::fromUTF8 ("Dosage entre le signal d'origine et le signal égalisé."));
 
     // tilt bar (header)
     tiltBar.readout = [this]
@@ -450,8 +445,7 @@ void MasteringEqView::resized()
             soloBtn[c][b]->setBounds ((int) (cx + 46) - 12, top, 24, bh);
         }
 
-    outKnob.setBounds (Rectangle<int> (92, 92).withCentre ({ 760, 216 }));
-    mixKnob.setBounds (Rectangle<int> (92, 92).withCentre ({ 840, 216 }));
+    outKnob.setBounds (Rectangle<int> (92, 92).withCentre ({ 800, 216 }));
     const int bw = 56, bh = 44;
     warmBtn.setBounds (760 - bw / 2, 272, bw, bh);
     msBtn.setBounds (840 - bw / 2, 272, bw, bh);
@@ -600,8 +594,7 @@ void MasteringEqView::paint (Graphics& g)
     // center captions and gain match value
     g.setFont (ui::font (8.0f, 3, 0.2f));
     g.setColour (ui::capSub);
-    g.drawText ("OUTPUT", Rectangle<float> (720, 158, 80, 10), Justification::centred, false);
-    g.drawText ("MIX", Rectangle<float> (800, 158, 80, 10), Justification::centred, false);
+    g.drawText ("OUTPUT", Rectangle<float> (760, 158, 80, 10), Justification::centred, false);
     if (param ("match") > 0.5f)
     {
         g.setFont (ui::font (10.0f, 2));
