@@ -66,6 +66,10 @@ private:
     // is the pure delay inside the IR, reported to the host)
     juce::dsp::Convolution subPhase { juce::dsp::Convolution::NonUniform { 512 } };
     double sr = 48000;
+    // latency-aligned copy of the input for a clean Bypass while the FIR runs
+    juce::AudioBuffer<float> dryRing, dryBlock;
+    int dryPos = 0, dryLen = 1;
+    bool wasMixed = false;
     std::atomic<int> loadedHpf { -1 }, wantedHpf { 0 };
     std::atomic<bool> mixedOn { false }, latencyIsMixed { false };
 

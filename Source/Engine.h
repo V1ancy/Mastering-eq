@@ -652,6 +652,7 @@ public:
         gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1; mixS = 1;
         gmCoef = std::exp (-1.0 / (2.5 * fs));
         smCoef = std::exp (-1.0 / (0.02 * fs));
+        msStep = 1.0 / (0.005 * fs);
         first = true;
         apply (p);
     }
@@ -695,15 +696,41 @@ public:
         return Kind::bell;
     }
 
-    void process (float* L, float* R, int n)
+    // dryL / dryR (optional): the untouched input, latency-aligned, used by Bypass. The processor
+    // passes it when a phase-correction FIR runs before the engine, so Bypass stays truly clean.
+    void process (float* L, float* R, int n, const float* dryL = nullptr, const float* dryR = nullptr)
     {
         const bool stereo = R != nullptr;
+        bool bad = false;
         for (int i = 0; i < n; ++i)
         {
             const double inL = L[i], inR = stereo ? R[i] : 0.0;
+            const double byL = dryL ? dryL[i] : inL, byR = (stereo && dryR) ? dryR[i] : inR;
             double a = inL, b = inR;
 
-            if (p.bypass && ! bypassFading()) { meter (inL, inR, inL, inR); continue; }
+            if (p.bypass && ! bypassFading())
+            {
+                L[i] = (float) byL; if (stereo) R[i] = (float) byR;
+                meter (byL, byR, byL, byR);
+                continue;
+            }
+
+            // M/S switched during playback: 5 ms fade out, switch the matrix and clear the filters, fade in
+            if (msPending)
+            {
+                msFade -= msStep;
+                if (msFade <= 0)
+                {
+                    msFade = 0; msPending = false; useMs = p.ms;
+                    for (auto& c : par) for (auto& bd : c) bd.reset();
+                    for (auto& c : ser) for (auto& bd : c) bd.reset();
+                    for (auto& c : tiltB) for (auto& bd : c) bd.reset();
+                    for (auto& c : hpfB) for (auto& bd : c) bd.reset();
+                    for (auto& c : lpfB) for (auto& bd : c) bd.reset();
+                    for (auto& s : soloF) s.reset();
+                }
+            }
+            else if (msFade < 1) msFade = std::min (1.0, msFade + msStep);
 
             if (useMs && stereo) { a = 0.5 * (inL + inR); b = 0.5 * (inL - inR); }
 
@@ -773,13 +800,16 @@ public:
             else if (! p.gainMatch) gmGain = 1 + (gmGain - 1) * 0.999;
 
             outGain = outT + (outGain - outT) * smCoef;
-            const double g = outGain * gmGain;
+            const double g = outGain * gmGain * msFade;
             if (std::abs (g - 1.0) > 1e-9) { oL *= g; oR *= g; }
+
+            // safety: a NaN / inf (broken upstream plugin) must not latch the filters: mute and reset
+            if (! std::isfinite (oL) || ! std::isfinite (oR)) { oL = oR = 0; bad = true; }
 
             if (bypassMix > 0)   // short crossfade when toggling bypass
             {
                 const double t = bypassMix;
-                oL = oL * (1 - t) + inL * t; oR = oR * (1 - t) + inR * t;
+                oL = oL * (1 - t) + byL * t; oR = oR * (1 - t) + byR * t;
             }
             bypassMix = std::clamp (bypassMix + (p.bypass ? 1.0 : -1.0) / 512.0, 0.0, 1.0);
 
@@ -788,10 +818,25 @@ public:
             meter (inL, inR, oL, oR);
         }
         first = false;
+        if (bad) resetStates();
     }
 
 private:
     bool bypassFading() const { return bypassMix < 1.0; }
+
+    void resetStates()
+    {
+        for (auto& c : par) for (auto& b : c) b.reset();
+        for (auto& c : ser) for (auto& b : c) b.reset();
+        for (auto& c : tiltB) for (auto& b : c) b.reset();
+        for (auto& c : hpfB) for (auto& b : c) b.reset();
+        for (auto& c : lpfB) for (auto& b : c) b.reset();
+        for (auto& w : warm) w.reset();
+        for (auto& s : soloF) s.reset();
+        gmIn = gmOut = 1e-6; gmGain = 1;
+        for (auto& m : meterIn) m = 0;
+        for (auto& m : meterOut) m = 0;
+    }
 
     void meter (double il, double ir, double ol, double orr)
     {
@@ -804,15 +849,9 @@ private:
 
     void apply (const Params& q)
     {
-        if (q.ms != useMs)
-        {
-            useMs = q.ms;
-            for (auto& c : par) for (auto& b : c) b.reset();
-            for (auto& c : ser) for (auto& b : c) b.reset();
-            for (auto& c : tiltB) for (auto& b : c) b.reset();
-            for (auto& c : hpfB) for (auto& b : c) b.reset();
-            for (auto& c : lpfB) for (auto& b : c) b.reset();
-        }
+        if (first) { useMs = q.ms; msPending = false; msFade = 1; }
+        else if (q.ms != useMs) msPending = true;          // switched in process(), under a short fade
+        else if (msPending) msPending = false;             // toggled back before the fade ended
         {
             const int li = std::clamp (q.lpf, 0, numLpf - 1);
             if (li != lpfIdx)   // the fit near Nyquist is not free: only when the setting changes
@@ -948,7 +987,8 @@ private:
     int lpfIdx = -1;
     Biquad soloF[2];
     Warm warm[2];
-    bool useMs = false, first = true;
+    bool useMs = false, first = true, msPending = false;
+    double msFade = 1, msStep = 0.004;
     double gmIn = 1e-6, gmOut = 1e-6, gmGain = 1, gmCoef = 0.9999;
     double outGain = 1, outT = 1, mixS = 1, mixT = 1, smCoef = 0.999, bypassMix = 0;
     double meterIn[2] {}, meterOut[2] {};

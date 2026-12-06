@@ -104,6 +104,10 @@ void MasteringEqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     const bool mixed = apvts.getRawParameterValue ("submix")->load() > 0.5f;
     mixedOn.store (mixed); latencyIsMixed.store (mixed);
     setLatencySamples (mixed ? deq::mixedPhaseLength (sampleRate) / 2 : 0);
+    wasMixed = mixed;
+    dryLen = deq::mixedPhaseLength (sampleRate) / 2;
+    dryRing.setSize (2, dryLen); dryRing.clear(); dryPos = 0;
+    dryBlock.setSize (2, juce::jmax (1, samplesPerBlock)); dryBlock.clear();
 }
 
 void MasteringEqProcessor::loadMixedPhaseIR (int hpfIndex)
@@ -147,13 +151,35 @@ void MasteringEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     const int h = (int) apvts.getRawParameterValue ("hpf")->load();
     wantedHpf.store (h);
     if (mixed != mixedOn.load() || (mixed && h != loadedHpf.load())) { mixedOn.store (mixed); triggerAsyncUpdate(); }
-    if (mixed && buffer.getNumChannels() > 0)
+    const int nch = juce::jmin (2, buffer.getNumChannels());
+    if (nch == 0 || n == 0) return;
+
+    // the dry copy always runs (cheap), so it is already filled when the FIR is switched on
+    if (dryBlock.getNumSamples() < n) dryBlock.setSize (2, n, false, false, true);   // host exceeded its announced block size
+    for (int c = 0; c < nch; ++c)
     {
-        juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) juce::jmin (2, buffer.getNumChannels()), (size_t) n);
+        const float* in = buffer.getReadPointer (c);
+        float* ring = dryRing.getWritePointer (c);
+        float* out = dryBlock.getWritePointer (c);
+        int pos = dryPos;
+        for (int i = 0; i < n; ++i) { out[i] = ring[pos]; ring[pos] = in[i]; if (++pos >= dryLen) pos = 0; }
+    }
+    dryPos = (dryPos + n) % dryLen;
+
+    if (mixed)
+    {
+        if (! wasMixed) subPhase.reset();   // no stale history from the last time it ran
+        juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
         subPhase.process (juce::dsp::ProcessContextReplacing<float> (block));
     }
-    if (buffer.getNumChannels() >= 2) engine.process (buffer.getWritePointer (0), buffer.getWritePointer (1), n);
-    else if (buffer.getNumChannels() == 1) engine.process (buffer.getWritePointer (0), nullptr, n);
+    if (mixed != wasMixed)
+        buffer.applyGainRamp (0, juce::jmin (n, 256), 0.0f, 1.0f);   // the timing jumps when the FIR is toggled: soften it
+    wasMixed = mixed;
+
+    const float* dL = mixed ? dryBlock.getReadPointer (0) : nullptr;
+    const float* dR = mixed && nch > 1 ? dryBlock.getReadPointer (1) : nullptr;
+    if (nch >= 2) engine.process (buffer.getWritePointer (0), buffer.getWritePointer (1), n, dL, dR);
+    else engine.process (buffer.getWritePointer (0), nullptr, n, dL, nullptr);
 }
 
 void MasteringEqProcessor::getStateInformation (juce::MemoryBlock& dest)

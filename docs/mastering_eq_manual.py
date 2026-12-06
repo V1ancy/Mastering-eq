@@ -1,7 +1,7 @@
 import os, sys
 from manlib import Manual
 
-m = Manual("Mastering EQ", "0.1.0",
+m = Manual("Mastering EQ", "0.1.1",
            "EQ de mastering musical à crans, deux canaux, inspiré de l'Elysia museq.",
            "VST3 (Windows, macOS).", accent="#2f5d46", header="#e3ece6")
 
@@ -75,7 +75,8 @@ m.p("<b>Output</b> règle le niveau de sortie, de −12 à +12 dB par pas de 0,5
     "signal d'origine. <b>Gain match</b> compense lentement la différence de niveau, pour comparer à volume égal.")
 m.p("<b>Solo</b> fait entendre une seule bande, pour repérer ce qu'elle touche. <b>A et B</b> sont deux mémoires pour "
     "comparer des réglages, et le bouton de copie recopie la mémoire active dans l'autre. <b>Bypass</b> contourne tout le "
-    "plugin, avec un fondu court et sans clic.")
+    "plugin, y compris la correction Sub mixed phase (le retard reste compensé), avec un fondu court et sans clic. "
+    "Passer de L/R à M/S en lecture se fait aussi sous un fondu de 5 ms, sans clic.")
 m.p("Les <b>presets</b> sont des points de départ : Neutre, Air de mastering, Bus doux, Voix présente, Grave tenu, "
     "Coupe-bas propre et Creuser la boue. Un preset remet d'abord tout au neutre, sauf Tips, Bypass, la calibration Warm "
     "et l'option de phase mixte du Sub.")
@@ -109,5 +110,5 @@ m.p("Bottom en Cut et Narrow vers 250 Hz, −1 à −2 dB, éventuellement Middl
 m.h2("Nettoyer le bas")
 m.p("Sub à 20 ou 25 Hz sur le master. Si le kick ou la 808 perd son impact, essayez l'option de phase mixte.")
 m.space(16)
-m.sm("Mastering EQ 0.1.0 — Dietcoke audio. Police Inter (SIL Open Font License). Construit avec JUCE.")
+m.sm("Mastering EQ 0.1.1 — Dietcoke audio. Police Inter (SIL Open Font License). Construit avec JUCE.")
 m.build(sys.argv[1])

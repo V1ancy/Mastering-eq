@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <limits>
 
 using namespace deq;
 static int fails = 0;
@@ -86,6 +87,7 @@ int main()
         bool same = true; for (int i = 0; i < 4096; ++i) same &= (L[i] == L0[i] && R[i] == R0[i]);
         CHECK (same, "neutral not bit transparent");
         p.ms = true; e.setParams (p);
+        { auto wl = L0, wr = R0; e.process (wl.data(), wr.data(), 4096); }   // let the 5 ms M/S switch fade pass
         L = L0; R = R0; e.process (L.data(), R.data(), 4096);
         same = true; for (int i = 0; i < 4096; ++i) same &= (std::abs (L[i] - L0[i]) < 1e-6f && std::abs (R[i] - R0[i]) < 1e-6f);
         CHECK (same, "neutral M/S not transparent");
@@ -300,6 +302,54 @@ int main()
         CHECK (low.first < 0.05, "warm low-level THD %.4f", low.first);
         CHECK (hiLevel.first > low.first * 5, "warm THD should rise with level/frequency");
         CHECK (std::abs (low.second) < 0.3, "warm passband gain %.2f", low.second);
+    }
+
+    // robustness: M/S toggled during playback is click-free; Bypass uses the dry input; NaN recovery
+    {
+        const double fs = 48000; const int n = 48000;
+        auto runBlocks = [&] (Engine& e, std::vector<float>& l, std::vector<float>& r, auto&& atBlock,
+                              const float* dl = nullptr, const float* dr = nullptr)
+        {
+            for (int i = 0; i < n; i += 256)
+            {
+                atBlock (i);
+                const int m = std::min (256, n - i);
+                e.process (l.data() + i, r.data() + i, m, dl ? dl + i : nullptr, dr ? dr + i : nullptr);
+            }
+        };
+        std::vector<float> l (n), r (n);
+        for (int i = 0; i < n; ++i) { l[i] = (float) (0.5 * std::sin (2 * pi * 220 * i / fs)); r[i] = (float) (0.3 * std::sin (2 * pi * 330 * i / fs)); }
+
+        Engine e; e.prepare (fs); e.waitForTable();
+        Params p; p.ch[0].gain[2] = 12; p.ch[1].gain[2] = 6; p.link = false; e.setParams (p);
+        auto a = l, b = r;
+        runBlocks (e, a, b, [&] (int i) { if (i == n / 2) { p.ms = true; e.setParams (p); } });
+        double step = 0, steady = 0;
+        for (int i = 1; i < n; ++i)
+        {
+            const double d = std::max (std::abs (a[i] - a[i - 1]), std::abs (b[i] - b[i - 1]));
+            if (i > n / 2 - 100 && i < n / 2 + 2000) step = std::max (step, d); else if (i > 4000) steady = std::max (steady, d);
+        }
+        std::printf ("M/S switch: max step %.4f (steady %.4f)\n", step, steady);
+        CHECK (step < steady * 1.5, "M/S switch clicks (step %.4f vs %.4f)", step, steady);
+
+        Engine e2; e2.prepare (fs); e2.waitForTable();
+        Params q; q.ch[0].gain[1] = 16; q.bypass = true; e2.setParams (q);
+        std::vector<float> dl (n, 0.25f), dr (n, -0.25f);
+        auto a2 = l, b2 = r;
+        runBlocks (e2, a2, b2, [] (int) {}, dl.data(), dr.data());
+        bool dryOk = true;
+        for (int i = 0; i < n; ++i) if (a2[i] != 0.25f || b2[i] != -0.25f) { dryOk = false; break; }
+        CHECK (dryOk, "Bypass must output the dry (latency-aligned) input");
+
+        Engine e3; e3.prepare (fs); e3.waitForTable();
+        Params w; w.ch[0].gain[0] = 10; w.warm = true; w.hpf = 3; e3.setParams (w);
+        auto a3 = l, b3 = r;
+        a3[1000] = std::numeric_limits<float>::quiet_NaN(); b3[3000] = std::numeric_limits<float>::infinity();
+        runBlocks (e3, a3, b3, [] (int) {});
+        bool fin = true; double tail = 0;
+        for (int i = n / 2; i < n; ++i) { if (! std::isfinite (a3[i]) || ! std::isfinite (b3[i])) fin = false; tail += a3[i] * a3[i]; }
+        CHECK (fin && tail > 100, "NaN in the input must not latch the engine");
     }
 
     std::printf (fails ? "\n%d FAILURES\n" : "\nALL TESTS PASSED\n", fails);
