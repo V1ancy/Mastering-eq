@@ -1,8 +1,8 @@
 // Mastering EQ - DSP engine (no JUCE dependency, testable on its own).
 //
 // Five stepped bands per channel (Low shelf/cut, Bottom, Middle, Top bells, High shelf/cut),
-// two channels (L/R or M/S), a linear tilt bar with flat edges, optional Warm output stage (slew limiting + gentle class-A
-// harmonics, 4x oversampled), gain match and output.
+// two channels (L/R or M/S), a linear tilt bar with flat edges, optional Warm mode (passive-EQ character: tube output stage
+// + slew limiting, 4x oversampled, inductor saturation in the low bands, a soft overshoot on the shelves), gain match and output.
 //
 // Filters: analog prototypes turned into digital biquads by magnitude matching
 // (poles by matched-z, numerator fitted on |H|^2 at DC, Nyquist and a third point), so the
@@ -320,6 +320,11 @@ inline double lowShelfCorner (double f0, double gainDb)
     return f0 * std::pow (2.0, -0.5 * std::max (0.0, std::abs (gainDb) - 3.0) / 12.0);
 }
 
+// Warm: the shelves get a soft overshoot above the corner (and the matching dip on the other
+// side), like the passive shelves of a Massive Passive: about 0.25 dB at 6 dB, 0.4 dB at 12 dB.
+// Off, the shelves keep Q 0.62 (no overshoot, museq-like).
+constexpr double shelfQClean = 0.62, shelfQWarm = 0.9;
+
 inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double shelfQ = 0.62, bool slidingLow = false)
 {
     if (slidingLow && k == Kind::lowShelf) f0 = lowShelfCorner (f0, gainDb);
@@ -501,9 +506,10 @@ struct Band
 };
 
 // ---------------------------------------------------------------- Warm stage
-// 4x oversampled: soft slew-rate limiter (level and frequency dependent, like a slow output
-// amplifier) followed by a very gentle asymmetric class-A curve. Half-band IIR (allpass
-// polyphase) resamplers.
+// 4x oversampled output stage: a tube make-up amplifier (asymmetric soft curve, mostly 2nd
+// harmonic, the 3rd coming in when driven, cf. the tube stage of a Massive Passive), then a soft
+// slew-rate limiter (level and frequency dependent, like a slow output amplifier) that rounds off
+// the top and the harmonics of the tube. Half-band IIR (allpass polyphase) resamplers.
 struct HalfBand   // 2x up/down with two allpass chains (elliptic, ~-90 dB stopband)
 {
     static constexpr int n = 4;
@@ -536,7 +542,7 @@ struct HalfBand   // 2x up/down with two allpass chains (elliptic, ~-90 dB stopb
 // Calibration: which digital level counts as the analogue 0 dBu (like the 0 VU choice of the
 // Flavour MTC). The stage is driven by (-18 - cal) dB and given back the same amount, so the
 // level does not move, only how hard the stage works. Heat = smoothed peak of the drive,
-// 1.0 = +18 dBu equivalent, where the slew limit reaches 6 kHz.
+// 1.0 = +18 dBu equivalent, where the slew limit reaches 8 kHz.
 inline const double* warmCalTable() { static const double t[5] = { -12, -15, -18, -21, -24 }; return t; }
 constexpr int numWarmCal = 5, warmCalDefault = 2;
 
@@ -550,23 +556,31 @@ struct Warm
     void prepare (double fs)
     {
         // calibration: -18 dBFS = 0 dBu. At 0 dBFS (+18 dBu) the slew limit is reached around
-        // 6 kHz, at -10 dBFS around 19 kHz (warm mode of the reference unit, manual p.13).
+        // 8 kHz (lighter than the 6 kHz of the reference unit: the tube stage now brings the
+        // colour, the slew limiter only rounds off what it adds).
         const double fsOs = 4 * fs;
-        slewMax = 2 * pi * 6000.0 / fsOs;          // max step per oversampled sample for a full-scale sine
+        slewMax = 2 * pi * 8000.0 / fsOs;          // max step per oversampled sample for a full-scale sine
         dcR = std::exp (-2 * pi * 4.0 / fs);
         heatDecay = std::exp (-1.0 / (0.3 * fs));
         reset();
     }
     void reset() { up1.reset(); up2.reset(); dn1.reset(); dn2.reset(); y = 0; dcX = dcY = 0; heat = 0; }
 
+    // tube make-up stage: the squared term makes the curve asymmetric (2nd harmonic, under 0.1 %
+    // at 0 dBu, rising with level), the tanh brings the 3rd and a soft ceiling when driven
+    static constexpr double tubeH2 = 0.014, tubeG = 0.3;
+    static inline double tube (double v)
+    {
+        const double u = v + tubeH2 * v * v;
+        return std::tanh (tubeG * u) / tubeG;
+    }
     inline double shape (double x)
     {
-        // soft slew limiter: transparent while the slope stays well under the limit
-        const double d = x - y;
+        const double t = tube (x);
+        // soft slew limiter after the tube: rounds off the fast edges and the tube's harmonics
+        const double d = t - y;
         y += slewMax * std::tanh (d / slewMax);
-        // class-A style curve: mostly 2nd harmonic, a little 3rd, grows with level
-        const double v = y;
-        return v + 0.0016 * v * v - 0.0008 * v * v * v;
+        return y;
     }
     inline double tick (double x)
     {
@@ -580,10 +594,38 @@ struct Warm
         const double o0 = dn2.down (s[0], s[1]);
         const double o1 = dn2.down (s[2], s[3]);
         double out = dn1.down (o0, o1);
-        // remove the DC created by the asymmetric curve
+        // remove the DC created by the asymmetric tube curve
         const double hp = out - dcX + dcR * dcY;
         dcX = out; dcY = hp;
         return hp / drive;
+    }
+};
+
+// Inductor saturation (Warm, Low and Bottom bands, boost side): the flux in an inductor is the
+// integral of the voltage, so the lows drive the core harder than the mids. The boost signal of
+// the band is integrated (leaky, reference 100 Hz: a 100 Hz sine gives a flux equal to its level),
+// the flux goes through a sine curve with a small magnetising bias (after Airwindows Coils /
+// Coils2: sin() saturation with an offset, MIT licence), then is differentiated back. In the
+// linear zone the round trip is exact, so small boosts stay clean; big low boosts on a hot mix
+// round off and thicken. Levels follow the Warm calibration (0 dBu = drive 1).
+struct Inductor
+{
+    static constexpr double refHz = 100, satS = 3.0, bias = 0.02;
+    double phi = 0, phiS = 0, r = 0.999, K = 0.01;
+    void prepare (double fs) { K = 2 * pi * refHz / fs; r = std::exp (-2 * pi * 5.0 / fs); reset(); }
+    void reset() { phi = phiS = 0; }
+    static inline double sat (double p)
+    {
+        const double u = std::clamp (p / satS + bias, -0.5 * pi, 0.5 * pi);
+        return satS * (std::sin (u) - std::sin (bias)) / std::cos (bias);
+    }
+    inline double tick (double x)
+    {
+        phi = r * phi + K * x;
+        const double s = sat (phi);
+        const double out = (s - r * phiS) / K;
+        phiS = s;
+        return out;
     }
 };
 
@@ -633,9 +675,19 @@ public:
                         for (int gi = 0; gi < numGain; ++gi)
                         {
                             const double g = gainTable()[gi];
-                            table[b][v][fi][gi] = design (k, freqTable (b)[fi], (cut && ! filter) ? -g : g, sw, sr, 0.62, true);
+                            table[b][v][fi][gi] = design (k, freqTable (b)[fi], (cut && ! filter) ? -g : g, sw, sr, shelfQClean, true);
                         }
                 }
+            // Warm shelves (Low and High in shelf mode): same curves with the passive overshoot
+            for (int s = 0; s < 2 && ! stopFlag.load(); ++s)
+                for (int cut = 0; cut < 2; ++cut)
+                    for (int fi = 0; fi < numFreq; ++fi)
+                        for (int gi = 0; gi < numGain; ++gi)
+                        {
+                            const int b = s == 0 ? 0 : 4;
+                            const double g = gainTable()[gi];
+                            warmShelfTable[s][cut][fi][gi] = design (kindFor (b, false), freqTable (b)[fi], cut ? -g : g, false, sr, shelfQWarm, true);
+                        }
             for (int ti = 0; ti < numTilt && ! stopFlag.load(); ++ti)
                 for (int s = 0; s < numTiltSec; ++s)
                     tiltTable[ti][s] = design (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, sr, tiltShelfQ);
@@ -648,6 +700,7 @@ public:
         for (auto& c : lpfB) for (auto& b : c) b.reset();
         lpfIdx = -1;
         for (auto& w : warm) w.prepare (fs);
+        for (auto& c : ind) for (auto& d : c) d.prepare (fs);
         for (auto& s : soloF) s.reset();
         gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1;
         gmCoef = std::exp (-1.0 / (2.5 * fs));
@@ -728,6 +781,7 @@ public:
                     for (auto& c : hpfB) for (auto& bd : c) bd.reset();
                     for (auto& c : lpfB) for (auto& bd : c) bd.reset();
                     for (auto& s : soloF) s.reset();
+                    for (auto& c : ind) for (auto& d : c) d.reset();
                 }
             }
             else if (msFade < 1) msFade = std::min (1.0, msFade + msStep);
@@ -746,8 +800,13 @@ public:
             double wa = a, wb = b;
             for (int k = 0; k < numBands; ++k)
             {
-                if (! par[0][k].idle()) wa += par[0][k].tick (a) - a;
-                if (stereo && ! par[1][k].idle()) wb += par[1][k].tick (b) - b;
+                if (! par[0][k].idle()) wa += boostOut (0, k, par[0][k].tick (a) - a);
+                else if (k < 2) ind[0][k].reset();
+                if (stereo)
+                {
+                    if (! par[1][k].idle()) wb += boostOut (1, k, par[1][k].tick (b) - b);
+                    else if (k < 2) ind[1][k].reset();
+                }
             }
             // ... cuts and the resonant filters run in series (exact mirror of the boost, deep cuts stay deep)
             for (int k = 0; k < numBands; ++k)
@@ -820,6 +879,14 @@ public:
 private:
     bool bypassFading() const { return bypassMix < 1.0; }
 
+    // boost signal of a band; with Warm, the Low and Bottom bands go through the inductor
+    inline double boostOut (int c, int k, double d)
+    {
+        if (! p.warm || k >= 2) return d;
+        const double dr = warm[c].drive;
+        return ind[c][k].tick (d * dr) / dr;
+    }
+
     void resetStates()
     {
         for (auto& c : par) for (auto& b : c) b.reset();
@@ -828,6 +895,7 @@ private:
         for (auto& c : hpfB) for (auto& b : c) b.reset();
         for (auto& c : lpfB) for (auto& b : c) b.reset();
         for (auto& w : warm) w.reset();
+        for (auto& c : ind) for (auto& d : c) d.reset();
         for (auto& s : soloF) s.reset();
         gmIn = gmOut = 1e-6; gmGain = 1;
         for (auto& m : meterIn) m = 0;
@@ -848,6 +916,8 @@ private:
         if (first) { useMs = q.ms; msPending = false; msFade = 1; }
         else if (q.ms != useMs) msPending = true;          // switched in process(), under a short fade
         else if (msPending) msPending = false;             // toggled back before the fade ended
+        if (q.warm && ! warmWas) for (auto& c : ind) for (auto& d : c) d.reset();   // fresh flux when Warm comes on
+        warmWas = q.warm;
         {
             const int li = std::clamp (q.lpf, 0, numLpf - 1);
             if (li != lpfIdx)   // the fit near Nyquist is not free: only when the setting changes
@@ -914,11 +984,13 @@ private:
                 const bool cut = cp.cut[b] && ! filter;
                 const double g = cut ? -gainTable()[gi] : gainTable()[gi];
                 const bool needs = cp.in[b] && (filter || g != 0);
+                const bool warmShelf = q.warm && (k == Kind::lowShelf || k == Kind::highShelf);
                 Coeffs co {};
                 if (needs)
                 {
-                    if (tableReady.load()) co = table[b][(cp.sw[b] ? 1 : 0) + (cp.cut[b] ? 2 : 0)][fi][gi];
-                    else co = fastDesign (k, f, g, cp.sw[b], 0.62, true);
+                    if (tableReady.load()) co = warmShelf ? warmShelfTable[b == 0 ? 0 : 1][cut ? 1 : 0][fi][gi]
+                                                          : table[b][(cp.sw[b] ? 1 : 0) + (cp.cut[b] ? 2 : 0)][fi][gi];
+                    else co = fastDesign (k, f, g, cp.sw[b], warmShelf ? shelfQWarm : shelfQClean, true);
                 }
                 if (! finite (co) || ! stable (co)) co = Coeffs {};   // safety net: never let a bad section reach the audio
                 const bool on = needs && ! co.isIdentity();
@@ -971,6 +1043,7 @@ private:
     void stopWorker() { stopFlag.store (true); if (worker.joinable()) worker.join(); stopFlag.store (false); }
 
     Coeffs table[numBands][4][numFreq][numGain];
+    Coeffs warmShelfTable[2][2][numFreq][numGain];   // [low/high][boost/cut]
     Coeffs tiltTable[numTilt][numTiltSec];
     std::thread worker;
     std::atomic<bool> tableReady { false }, stopFlag { false };
@@ -982,7 +1055,8 @@ private:
     int lpfIdx = -1;
     Biquad soloF[2];
     Warm warm[2];
-    bool useMs = false, first = true, msPending = false;
+    Inductor ind[2][2];            // [channel][Low/Bottom]
+    bool useMs = false, first = true, msPending = false, warmWas = false;
     double msFade = 1, msStep = 0.004;
     double gmIn = 1e-6, gmOut = 1e-6, gmGain = 1, gmCoef = 0.9999;
     double outGain = 1, outT = 1, smCoef = 0.999, bypassMix = 0;

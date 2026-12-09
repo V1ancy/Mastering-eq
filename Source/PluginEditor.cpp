@@ -320,7 +320,7 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     msAtt = std::make_unique<ButtonAtt> (proc.apvts, "ms", msBtn);
     linkAtt = std::make_unique<ButtonAtt> (proc.apvts, "link", linkBtn);
     matchAtt = std::make_unique<ButtonAtt> (proc.apvts, "match", matchBtn);
-    setTip (warmBtn, String::fromUTF8 ("Warm : étage de sortie coloré (limitation de slew et harmoniques classe A, suréchantillonné). La LED de chauffe : vert = zone idéale, jaune = ça travaille, rouge = trop. Éteint, le trajet reste neutre."));
+    setTip (warmBtn, String::fromUTF8 ("Warm : caractère d'EQ passif façon Massive Passive. Étage lampe puis limitation de slew en sortie (suréchantillonné), saturation d'inductance sur les boosts Low et Bottom, légère bosse au coude des shelves. La LED de chauffe : vert = zone idéale, jaune = ça travaille, rouge = trop. Éteint, le trajet reste neutre."));
     calBox.setLookAndFeel (&pillLook);
     for (int i = 0; i < deq::numWarmCal; ++i) calBox.addItem (String ("CAL ") + utf (deq::gainLabel (deq::warmCalTable()[i])), i + 1);
     calBox.setJustificationType (Justification::centred);

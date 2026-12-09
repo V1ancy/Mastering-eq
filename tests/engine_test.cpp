@@ -298,10 +298,61 @@ int main()
                 auto r = thd (lv, f, 48000);
                 std::printf ("warm  %5.1f dBFS  %6.0f Hz  THD+N %.4f %%  gain %+.2f dB\n", 20 * std::log10 (lv), f, r.first, r.second);
             }
-        auto low = thd (0.125, 1000, 48000), hiLevel = thd (1.0, 10000, 48000);
-        CHECK (low.first < 0.05, "warm low-level THD %.4f", low.first);
+        auto low = thd (0.125, 1000, 48000), hiLevel = thd (1.0, 5000, 48000);
+        CHECK (low.first < 0.15, "warm low-level THD %.4f", low.first);   // tube stage: about 0.1 % at 0 dBu
         CHECK (hiLevel.first > low.first * 5, "warm THD should rise with level/frequency");
         CHECK (std::abs (low.second) < 0.3, "warm passband gain %.2f", low.second);
+    }
+
+    // 7b. Warm passive character: inductor round trip is exact in the linear zone, saturates hot
+    //     lows more than hot mids; the Warm shelves get a soft overshoot, the cut stays the mirror
+    {
+        auto indThd = [] (double level, double f, double fs)
+        {
+            Inductor d; d.prepare (fs);
+            const int n = (int) fs; std::vector<double> y (n);
+            for (int i = 0; i < n; ++i) y[i] = d.tick (level * std::sin (2 * pi * f * i / fs));
+            double s = 0, c = 0; const int a = n / 2;
+            for (int i = a; i < n; ++i) { s += y[i] * std::sin (2 * pi * f * i / fs); c += y[i] * std::cos (2 * pi * f * i / fs); }
+            s *= 2.0 / (n - a); c *= 2.0 / (n - a);
+            double res = 0, tot = 0, mean = 0;
+            for (int i = a; i < n; ++i) mean += y[i];
+            mean /= (n - a);
+            for (int i = a; i < n; ++i) { const double fu = s * std::sin (2 * pi * f * i / fs) + c * std::cos (2 * pi * f * i / fs); res += (y[i] - mean - fu) * (y[i] - mean - fu); tot += fu * fu; }
+            return std::make_pair (100 * std::sqrt (res / tot), 20 * std::log10 (std::sqrt (s * s + c * c) / level));
+        };
+        for (double lv : { 0.125, 0.5, 1.0 })
+            for (double f : { 40.0, 100.0, 400.0 })
+            {
+                auto r = indThd (lv, f, 48000);
+                std::printf ("inductor %5.1f dB(drive)  %4.0f Hz  THD+N %.3f %%  gain %+.2f dB\n", 20 * std::log10 (lv), f, r.first, r.second);
+            }
+        auto small = indThd (0.02, 100, 48000), hotLow = indThd (0.5, 40, 48000), hotMid = indThd (0.5, 400, 48000);
+        CHECK (small.first < 0.01 && std::abs (small.second) < 0.01, "inductor not transparent at low level (%.4f %%, %.3f dB)", small.first, small.second);
+        CHECK (hotLow.first > 4 * hotMid.first, "inductor should saturate lows more than mids (%.3f vs %.3f)", hotLow.first, hotMid.first);
+
+        auto over = [] (Kind k, double f0, double g, double Q)
+        {
+            const Coeffs c = design (k, f0, g, false, 48000, Q, true);
+            double mx = -99; for (double f = 10; f < 22000; f *= 1.01) mx = std::max (mx, c.magDb (f, 48000));
+            return mx - g;
+        };
+        const double lc = over (Kind::lowShelf, 100, 6, shelfQClean), lw = over (Kind::lowShelf, 100, 6, shelfQWarm);
+        std::printf ("low shelf +6 dB overshoot: clean %+.2f dB, warm %+.2f dB\n", lc, lw);
+        CHECK (lc < 0.05 && lw > 0.15 && lw < 0.4, "warm shelf overshoot (clean %.2f, warm %.2f)", lc, lw);
+        const Coeffs up = design (Kind::highShelf, 7000, 9, false, 48000, shelfQWarm, true), dn = design (Kind::highShelf, 7000, -9, false, 48000, shelfQWarm, true);
+        double worst = 0; for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (up.magDb (f, 48000) + dn.magDb (f, 48000)));
+        CHECK (worst < 0.05, "warm shelf mirror %.3f", worst);
+
+        // engine: Warm with a Low boost runs clean (finite, no blow-up), Warm off stays bit-exact at neutral
+        Engine e; e.prepare (48000); e.waitForTable();
+        Params w; w.ch[0].gain[0] = 18; w.ch[0].gain[1] = 12; w.warm = true; e.setParams (w);
+        std::vector<float> l (48000), r (48000);
+        for (int i = 0; i < 48000; ++i) { l[i] = (float) (0.5 * std::sin (2 * pi * 50 * i / 48000.0)); r[i] = (float) (0.5 * std::sin (2 * pi * 3000 * i / 48000.0)); }
+        for (int i = 0; i < 48000; i += 512) { if (i == 24064) { w.warm = false; e.setParams (w); } if (i == 36352) { w.warm = true; e.setParams (w); } e.process (l.data() + i, r.data() + i, std::min (512, 48000 - i)); }
+        double pk = 0; bool fin = true; for (int i = 0; i < 48000; ++i) { if (! std::isfinite (l[i]) || ! std::isfinite (r[i])) fin = false; pk = std::max (pk, (double) std::abs (l[i])); }
+        std::printf ("warm engine, +12 dB lows, Warm toggled twice: peak %.3f\n", pk);
+        CHECK (fin && pk < 3.0, "warm engine with low boosts blows up (peak %.3f)", pk);
     }
 
     // robustness: M/S toggled during playback is click-free; Bypass uses the dry input; NaN recovery

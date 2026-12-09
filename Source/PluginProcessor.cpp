@@ -142,8 +142,8 @@ void MasteringEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     updateEngineParams();
     const int n = buffer.getNumSamples();
 
-    // SUB mixed phase: correction FIR before the EQ (everything up to the Warm stage is linear,
-    // so the order does not change the result)
+    // SUB mixed phase: correction FIR before the EQ. The FIR and the SUB high-pass are both linear
+    // and come first, so the Warm inductor (Low/Bottom boosts) already sees the corrected lows.
     const bool mixed = apvts.getRawParameterValue ("submix")->load() > 0.5f;
     const int h = (int) apvts.getRawParameterValue ("hpf")->load();
     wantedHpf.store (h);

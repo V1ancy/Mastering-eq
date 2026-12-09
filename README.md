@@ -7,7 +7,12 @@ bouton Cut par bande, fréquences sur 11 positions.
 Topologie : les bandes en boost sont additionnées en parallèle (comme les passe-bandes actifs en parallèle du museq :
 deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut et les filtres passent en série,
 en miroir exact du boost.
-Warm (interrupteur) : étage de sortie suréchantillonné x4, limitation de slew et harmoniques classe A.
+Warm (interrupteur) : caractère d'EQ passif façon Manley Massive Passive. Étage de sortie suréchantillonné x4 :
+lampe (courbe asymétrique, H2 puis H3 quand on pousse) suivie d'une limitation de slew légère (atteinte vers 8 kHz à +18 dBu).
+Saturation d'inductance sur les boosts des bandes Low et Bottom (flux intégré, courbe sinus avec biais de magnétisation,
+d'après Airwindows Coils/Coils2, licence MIT) : propre sur les petits boosts, du poids sur les gros boosts de grave.
+Les shelves Low et High gagnent une légère bosse au-dessus du coude (environ 0,25 dB à 6 dB de boost), miroir exact en Cut.
+Le tout reste calibré par CAL (0 dBu) avec la LED de chauffe.
 Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Link, bypass par bande, solo, A/B.
 
 Les filtres sont calculés par appariement de magnitude sur les prototypes analogiques : les courbes gardent leur forme
