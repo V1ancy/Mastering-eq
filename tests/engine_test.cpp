@@ -472,6 +472,29 @@ int main()
         }
     }
 
+    // Warm tolerances: small left/right differences on Middle, Top, High only, none without Warm
+    for (int warm = 0; warm < 2; ++warm)
+    {
+        Params p; p.warm = warm != 0;
+        double low = 0, high = 0;
+        for (int cut = 0; cut < 2; ++cut)
+            for (int gi : { 2, 6, 14, 22 })
+            {
+                for (int b = 0; b < numBands; ++b) { p.ch[0].cut[b] = cut != 0; p.ch[0].gain[b] = b < 2 ? gi : 0; }
+                Engine a; a.prepare (48000); a.waitForTable(); a.setParams (p);
+                for (double f = 20; f < 20000; f *= 1.05) low = std::max (low, std::abs (a.responseDb (0, f) - a.responseDb (1, f)));
+                for (int b = 0; b < numBands; ++b) p.ch[0].gain[b] = b < 2 ? 0 : gi;
+                Engine d; d.prepare (48000); d.waitForTable(); d.setParams (p);
+                double here = 0;
+                for (double f = 20; f < 20000; f *= 1.05) here = std::max (here, std::abs (d.responseDb (0, f) - d.responseDb (1, f)));
+                std::printf ("tolerances, Warm %d, %s %4.1f dB on Middle/Top/High: L-R up to %.3f dB\n", warm, cut ? "cut  " : "boost", gainTable()[gi], here);
+                high = std::max (high, here);
+            }
+        CHECK (low < 1e-12, "Low/Bottom differ between channels (%.4f dB)", low);
+        if (warm) { CHECK (high > 0.02 && high < 0.6, "tolerances out of range (%.3f dB)", high); }
+        else { CHECK (high < 1e-12, "channels differ without Warm (%.4f dB)", high); }
+    }
+
     std::printf (fails ? "\n%d FAILURES\n" : "\nALL TESTS PASSED\n", fails);
     return fails ? 1 : 0;
 }

@@ -922,14 +922,32 @@ struct Params
     double outDb = 0;
 };
 
+// Warm, component tolerances (ACM): on a real stereo unit the two channels never have exactly the
+// same parts. Middle, Top and High get fixed offsets, half on each side: 1.2 to 1.8 % in frequency
+// and up to 0.1 dB in gain between left and right, with alternating signs so the image does not
+// lean. Low and Bottom stay identical (the sub stays centred). Always the same values: two
+// bounces match. Without Warm the channels are strictly identical.
+constexpr int acmFirst = 2, numAcm = numBands - acmFirst;
+inline double acmFreq (int band, int ch, double f)
+{
+    static const double d[numAcm] = { 0.015, -0.012, 0.018 };
+    return f * (1.0 + (ch == 0 ? 0.5 : -0.5) * d[band - acmFirst]);
+}
+inline double acmGain (int band, int ch, double g)
+{
+    static const double sgn[numAcm] = { -1, 1, -1 };
+    return g + (ch == 0 ? 0.5 : -0.5) * sgn[band - acmFirst] * std::min (0.1, 0.04 * g);
+}
+
 // Exact coefficients for every knob position at one sample rate, computed once on a background
 // thread and shared by all the instances of the plugin that run at that rate.
 struct Tables
 {
     Pair band[numBands][2][2][numFreq][numGain];          // [band][switch][cut]
-    Pair warmShelf[2][2][numFreq][numGain];               // [low/high][cut]
+    Pair warmLow[2][numFreq][numGain];                    // Low shelf with Warm: [cut]
+    Pair acm[numAcm][2][2][2][numFreq][numGain];          // Middle, Top, High with Warm: [band][channel][switch][cut]
     Coeffs tilt[numTilt][numTiltSec];
-    std::atomic<bool> ready { false };
+    std::atomic<bool> ready { false }, warmReady { false };   // the clean curves come first
 
     static std::shared_ptr<Tables> get (double fs)
     {
@@ -949,12 +967,12 @@ private:
 
     void build (double fs);
     template <typename Dest>
-    void row (Dest& boost, Dest& cut, Kind k, double f0, bool sw, double fs, double shelfQ)
+    void row (Dest& boost, Dest& cut, Kind k, double f0, bool sw, double fs, double shelfQ, int acmBand = -1, int ch = 0)
     {
         const bool filter = (k == Kind::lowCut || k == Kind::highCut);
         for (int gi = 0; gi < numGain; ++gi)
         {
-            const double g = gainTable()[gi];
+            const double g = (acmBand >= 0 && ! filter) ? acmGain (acmBand, ch, gainTable()[gi]) : gainTable()[gi];
             boost[gi] = designPair (k, f0, g, sw, fs, shelfQ, true, gi > 1 ? &boost[gi - 1] : nullptr);
             if (filter) { cut[gi] = boost[gi]; continue; }
             cut[gi] = boost[gi].isIdentity() ? Pair {} : invert (boost[gi]);
@@ -1269,10 +1287,15 @@ private:
                 Pair co {};
                 if (needs)
                 {
-                    if (ready) co = warmShelf ? tables->warmShelf[b == 0 ? 0 : 1][cut ? 1 : 0][fi][gi]
-                                              : tables->band[b][cp.sw[b] ? 1 : 0][cut ? 1 : 0][fi][gi];
-                    else if (first) co = designPair (k, f, g, cp.sw[b], fs, warmShelf ? shelfQWarm : shelfQClean, true);
-                    else co = fastDesign (k, f, g, cp.sw[b], warmShelf ? shelfQWarm : shelfQClean, true);
+                    const int sw = cp.sw[b] ? 1 : 0, ct = cut ? 1 : 0;
+                    const bool acm = q.warm && b >= acmFirst;
+                    const double mag = gainTable()[gi], fa = acm ? acmFreq (b, c, f) : f;
+                    const double ga = (acm && ! filter) ? (cut ? -1 : 1) * acmGain (b, c, mag) : g;
+                    const double sq = warmShelf ? shelfQWarm : shelfQClean;
+                    if ((acm || warmShelf) ? (ready && tables->warmReady.load()) : ready) co = acm ? tables->acm[b - acmFirst][c][sw][ct][fi][gi]
+                                  : warmShelf ? tables->warmLow[ct][fi][gi] : tables->band[b][sw][ct][fi][gi];
+                    else if (first) co = designPair (k, fa, ga, cp.sw[b], fs, sq, true);
+                    else co = fastDesign (k, fa, ga, cp.sw[b], sq, true);
                 }
                 if (! usable (co)) co = Pair {};   // safety net: never let a bad section reach the audio
                 const bool on = needs && ! co.isIdentity();
@@ -1344,12 +1367,15 @@ inline void Tables::build (double fs)
         for (int sw = 0; sw < 2; ++sw)
             for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
                 row (band[b][sw][0][fi], band[b][sw][1][fi], Engine::kindFor (b, sw != 0), freqTable (b)[fi], sw != 0, fs, shelfQClean);
-    for (int s = 0; s < 2; ++s)
-        for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
-        {
-            const int b = s == 0 ? 0 : 4;
-            row (warmShelf[s][0][fi], warmShelf[s][1][fi], Engine::kindFor (b, false), freqTable (b)[fi], false, fs, shelfQWarm);
-        }
     if (! stop.load()) ready.store (true);
+    for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
+        row (warmLow[0][fi], warmLow[1][fi], Kind::lowShelf, freqTable (0)[fi], false, fs, shelfQWarm);
+    for (int b = acmFirst; b < numBands; ++b)
+        for (int c = 0; c < 2; ++c)
+            for (int sw = 0; sw < 2; ++sw)
+                for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
+                    row (acm[b - acmFirst][c][sw][0][fi], acm[b - acmFirst][c][sw][1][fi], Engine::kindFor (b, sw != 0),
+                         acmFreq (b, c, freqTable (b)[fi]), sw != 0, fs, shelfQWarm, b, c);
+    if (! stop.load()) warmReady.store (true);
 }
 } // namespace deq

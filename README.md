@@ -12,6 +12,8 @@ lampe (courbe asymétrique, H2 puis H3 quand on pousse) suivie d'une limitation 
 Saturation d'inductance sur les boosts des bandes Low et Bottom (flux intégré, courbe sinus avec biais de magnétisation,
 d'après Airwindows Coils/Coils2, licence MIT) : propre sur les petits boosts, du poids sur les gros boosts de grave.
 Les shelves Low et High gagnent une légère bosse au-dessus du coude (environ 0,25 dB à 6 dB de boost), miroir exact en Cut.
+Tolérances de composants entre gauche et droite (fixes, 1 à 2 % en fréquence et 0,1 dB au plus) sur Middle, Top et High ;
+Low et Bottom restent identiques pour garder le grave centré.
 Le tout reste calibré par CAL (0 dBu) avec la barre de chauffe.
 Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Link, bypass par bande, solo, A/B.
 
