@@ -472,6 +472,33 @@ int main()
         }
     }
 
+    // Warm tube: figures of the hardware at +4 dBu, headroom, 2nd harmonic in front, memory
+    {
+        const double fs = 48000; const int N = 1 << 15;
+        auto harm = [&] (double dbu, int k, int h, int loudBefore = 0)
+        {
+            Warm w; w.prepare (fs); const double A = std::pow (10.0, (dbu - 18) / 20);
+            for (int i = 0; i < loudBefore; ++i) w.tick (std::sin (2 * pi * 440 * i / fs));
+            const int pre = loudBefore ? 2400 : 3 * N;
+            for (int i = 0; i < pre; ++i) w.tick (A * std::sin (2 * pi * k * (double) (i - pre) / N));
+            std::vector<std::complex<double>> a ((size_t) N);
+            for (int i = 0; i < N; ++i) a[(size_t) i] = w.tick (A * std::sin (2 * pi * k * (double) i / N));
+            fftInPlace (a, false);
+            return h == 1 ? std::abs (a[(size_t) k]) / (A * N / 2) : std::abs (a[(size_t) (h * k)]) / std::abs (a[(size_t) k]);
+        };
+        for (double lv : { 0.0, 4.0, 12.0, 18.0 })
+            std::printf ("tube %+3.0f dBu, 1 kHz: H2 %.3f %%  H3 %.3f %%  | 40 Hz: H2 %.3f %%  H3 %.3f %%\n", lv, 100 * harm (lv, 683, 2), 100 * harm (lv, 683, 3), 100 * harm (lv, 27, 2), 100 * harm (lv, 27, 3));
+        const double nominal = std::hypot (harm (4, 683, 2), harm (4, 683, 3)), hot = std::hypot (harm (18, 683, 2), harm (18, 683, 3));
+        CHECK (nominal > 0.0005 && nominal < 0.0008, "tube at +4 dBu: %.3f %%", 100 * nominal);
+        CHECK (hot < 0.006, "tube at +18 dBu: %.3f %%", 100 * hot);
+        for (double lv : { 0.0, 4.0, 12.0, 18.0 }) CHECK (harm (lv, 683, 2) > harm (lv, 683, 3), "2nd harmonic should lead at %+.0f dBu", lv);
+        CHECK (harm (18, 27, 3) < 1.3 * harm (18, 683, 3), "the memory must not distort the sub");
+        const double cold = harm (0, 683, 2), after = harm (0, 683, 2, 96000), lvCold = harm (0, 683, 1), lvAfter = harm (0, 683, 1, 96000);
+        std::printf ("tube memory, 0 dBu right after 2 s at full scale: H2 x%.2f, level %+.3f dB\n", after / cold, 20 * std::log10 (lvAfter / lvCold));
+        CHECK (after > 1.03 * cold && after < 1.4 * cold, "memory on H2 x%.2f", after / cold);
+        CHECK (lvAfter < lvCold && lvAfter > 0.99 * lvCold, "memory on level");
+    }
+
     // Warm tolerances: small left/right differences on Middle, Top, High only, none without Warm
     for (int warm = 0; warm < 2; ++warm)
     {

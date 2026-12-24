@@ -832,16 +832,33 @@ struct Warm
         dcR = std::exp (-2 * pi * 1.0 / fs);       // well below the sub: -0.01 dB at 20 Hz
         driveSm = std::exp (-1.0 / (0.01 * fs));
         heatDecay = std::exp (-1.0 / (0.3 * fs));
+        envUp = 1 - std::exp (-1.0 / (0.08 * fs));
+        envDown = 1 - std::exp (-1.0 / (0.4 * fs));
         reset();
     }
-    void reset() { up1.reset(); up2.reset(); dn1.reset(); dn2.reset(); y = 0; dcX = dcY = 0; heat = 0; }
+    void reset() { up1.reset(); up2.reset(); dn1.reset(); dn2.reset(); y = 0; dcX = dcY = 0; heat = 0; env1 = env = 0; h2 = tubeH2; sag = 1; }
 
-    // tube make-up stage: the squared term makes the curve asymmetric (2nd harmonic, under 0.1 %
-    // at 0 dBu, rising with level), the tanh brings the 3rd and a soft ceiling when driven
-    static constexpr double tubeH2 = 0.014, tubeG = 0.3;
-    static inline double tube (double v)
+    // Tube make-up stage, scaled on the published figures of the mastering Massive Passive (0.06 %
+    // at +4 dBu, a very large headroom above): the squared term gives the 2nd harmonic, which
+    // leads at every normal level; the tanh only rounds off far above 0 dBFS.
+    // Memory: the bias and the supply follow the signal power over a fraction of a second. After
+    // a loud passage the stage stays a little richer in 2nd harmonic and a few hundredths of a dB
+    // lower, then recovers. The follower is slow (two poles) so it never ripples on a sub note.
+    // Tube and memory act the same at every frequency: no transformer-style bass saturation.
+    static constexpr double tubeH2 = 0.0066, tubeG = 0.11, memH2 = 0.5, memSag = 0.012;
+    double env1 = 0, env = 0, envUp = 0.001, envDown = 0.001, h2 = tubeH2, sag = 1;
+    inline void follow (double x)
     {
-        const double u = v + tubeH2 * v * v;
+        const double e = x * x;
+        env1 += (e - env1) * envUp;
+        env += (env1 - env) * (env1 > env ? envUp : envDown);
+        const double m = env / (1 + 0.5 * env);        // bounded, even on a very hot signal
+        h2 = tubeH2 * (1 + memH2 * m);
+        sag = 1 - memSag * m;
+    }
+    inline double tube (double v) const
+    {
+        const double u = sag * (v + h2 * v * v);
         return std::tanh (tubeG * u) / tubeG;
     }
     inline double shape (double x)
@@ -858,6 +875,7 @@ struct Warm
         drive = driveT + (drive - driveT) * driveSm;   // calibration changes glide
         x *= drive;
         heat = std::max (std::abs (x), heat * heatDecay);
+        follow (x);
         up1.up (x, a, b);
         up2.up (a, s[0], s[1]);
         up2.up (b, s[2], s[3]);
