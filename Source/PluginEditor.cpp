@@ -345,7 +345,7 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     calBox.setJustificationType (Justification::centredRight);
     addAndMakeVisible (calBox);
     calAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "warmcal", calBox);
-    setTip (calBox, String::fromUTF8 ("Calibration du Warm : niveau numérique qui vaut 0 dBu analogique. −12 : presque transparent. −18 : lampe façon Massive Passive, aigu intact. −24 : aigu arrondi comme le Warm du museq, la lampe ne chauffe qu'à moitié. Le volume ne change pas."));
+    setTip (calBox, String::fromUTF8 ("Calibration du Warm : niveau numérique qui vaut 0 dBu analogique. −12 : presque transparent. −18 : couleur façon Massive Passive, aigu intact. −21 : mélange des deux. −24 : aigu arrondi comme le Warm du museq, avec une touche de couleur. Le volume ne change pas."));
     setTip (msBtn, String::fromUTF8 ("M/S : le canal gauche traite le Mid, le droit le Side."));
     setTip (linkBtn, String::fromUTF8 ("Link : les deux canaux partagent les mêmes réglages."));
     setTip (matchBtn, String::fromUTF8 ("Gain match : compense lentement la différence de niveau pour comparer à volume égal."));

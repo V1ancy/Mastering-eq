@@ -268,9 +268,9 @@ int main()
         auto cool = run (0, hCool), std18 = run (warmCalDefault, hStd), hot = run (4, hHot);
         std::printf ("warm cal -12 / -18 / -24 dBFS: THD+N %.3f / %.3f / %.3f %%, gain %+.2f / %+.2f / %+.2f dB, heat %.2f / %.2f / %.2f\n",
                      cool.first, std18.first, hot.first, cool.second, std18.second, hot.second, hCool, hStd, hHot);
-        CHECK (cool.first < std18.first && std18.first < hot.first, "warm calibration does not change the drive");
+        CHECK (cool.first < std18.first && hot.first < 0.6 * std18.first, "warm calibration: colour up to -18, dosed down at -24 (%.4f %%)", hot.first);
         CHECK (std::abs (cool.second) < 0.5 && std::abs (std18.second) < 0.7, "warm calibration changes the level");
-        CHECK (std::abs (hStd - 0.5) < 0.02 && hHot > hStd && hCool < hStd, "warm heat meter");
+        CHECK (std::abs (hStd - 0.5) < 0.02 && std::abs (hHot - hStd) < 0.02 && hCool < hStd, "warm heat meter");
     }
 
     // 7. Warm: transparent-ish at low level / low frequency, THD rises with level and frequency, no aliasing blow-up
@@ -546,7 +546,7 @@ int main()
             std::printf ("  cal %.0f: 10 kHz at -18 dBFS %+.2f dB, at -6 %+.2f, at 0 %+.2f | 15 kHz at 0 %+.2f\n", warmCalTable()[cal], gain (cal, 0, 10000), gain (cal, 12, 10000), gain (cal, 18, 10000), gain (cal, 18, 15000));
         CHECK (std::abs (gain (2, 18, 10000)) < 0.2, "the top should stay open at -18");
     }
-    // tube: follows the calibration by half below -18
+    // colour: full at -18 (Massive Passive), 2/3 at -21, 1/3 at -24 (museq side)
     {
         auto h2 = [] (int cal)
         {
@@ -556,7 +556,7 @@ int main()
             fftInPlace (a, false); return 100 * std::hypot (std::abs (a[(size_t) (2 * k)]), std::abs (a[(size_t) (3 * k)])) / std::abs (a[(size_t) k]);
         };
         std::printf ("tube at 0 dBFS, 1 kHz: cal -12 %.2f %%, -18 %.2f %%, -21 %.2f %%, -24 %.2f %%\n", h2 (0), h2 (2), h2 (3), h2 (4));
-        CHECK (h2 (4) < 1.7 * h2 (2) && h2 (4) > 1.2 * h2 (2), "tube at -24");
+        CHECK (std::abs (h2 (4) / h2 (2) - 1.0 / 3) < 0.06 && std::abs (h2 (3) / h2 (2) - 2.0 / 3) < 0.06, "colour fade (-21 %.3f %%, -24 %.4f %%)", h2 (3), h2 (4));
     }
     // calibration changed while playing: no click
     {

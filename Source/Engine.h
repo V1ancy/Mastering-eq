@@ -837,15 +837,17 @@ struct Delay
 };
 
 // Calibration: which digital level counts as the analogue 0 dBu (like the 0 VU choice of the
-// Flavour MTC). The level does not move, only how hard the stage works. Two drives:
-//  - the slew limiter follows the calibration dB for dB;
-//  - the tube and the inductor follow it too up to -18, then only by half (in dB), so the slew can
-//    be pushed without heating the tube as much.
+// Flavour MTC). The level does not move, only what the stage does. The control goes from one unit to
+// the other:
+//  - down to -18 the core, the tube and the inductor work harder dB for dB (Massive Passive side);
+//  - below -18 their colour is dosed down, 2/3 at -21 and 1/3 at -24, while the slew limiter keeps
+//    following the calibration: the round top of the museq, with a touch of the Massive left in
+//    (the real museq adds next to no harmonics).
 // At -24 the slew stage is the Warm mode of the hardware museq (0 dBFS = +18 dBu): speed limit at
 // 8.5 kHz for +18 dBu, sharp knee, and a fixed gentle roll-off (-3 dB at 21 kHz), fitted on the
 // "Warm Frequency Response" plot of the Elysia manual, p. 13, within about half a dB. At -18 and
 // above the fixed roll-off is gone and the speed limit is twice as high or more.
-// Heat = smoothed peak in the tube, 1.0 = +18 dBu equivalent at -18.
+// Heat = smoothed peak, 1.0 = 0 dBFS from -18 down.
 inline const double* warmCalTable() { static const double t[5] = { -12, -15, -18, -21, -24 }; return t; }
 constexpr int numWarmCal = 5, warmCalDefault = 2;
 
@@ -859,6 +861,7 @@ struct Warm
     double drive = 1, driveT = 1;            // tube and inductor
     double slewDrive = 1, slewDriveT = 1;    // slew limiter
     double roll = 1, rollT = 1;              // fixed roll-off (1 = none)
+    double colour = 1, colourT = 1;          // share of core, tube and inductor
     double heat = 0, heatDecay = 0.9999, driveSm = 0.999, fsOs = 192000, cal = -18;
     void setCal (double calDbfs, bool now = true)
     {
@@ -866,15 +869,16 @@ struct Warm
         cal = calDbfs;
         const double db = -18.0 - cal;
         slewDriveT = std::pow (10.0, db / 20.0);
-        driveT = std::pow (10.0, (db > 0 ? 0.5 * db : db) / 20.0);
+        driveT = std::pow (10.0, std::min (db, 0.0) / 20.0);
         const double amount = std::clamp (db / 6.0, 0.0, 1.0);      // 0 at -18, 1 at -24
         rollT = 1;
+        colourT = 1 - (2.0 / 3.0) * amount;                        // 1 at -18, 2/3 at -21, 1/3 at -24
         if (amount > 0)
         {
             const double c = 2 - std::cos (2 * pi * std::min (0.45, 21000.0 / amount / fsOs));
             rollT = 1 - (c - std::sqrt (c * c - 1));                // one pole, -3 dB at that frequency
         }
-        if (now) { drive = driveT; slewDrive = slewDriveT; roll = rollT; }
+        if (now) { drive = driveT; slewDrive = slewDriveT; roll = rollT; colour = colourT; }
     }
 
     void prepare (double fs)
@@ -911,14 +915,14 @@ struct Warm
     {
         const double ax = std::abs (x);
         peak = ax > peak ? peak + (ax - peak) * peakUp : peak * peakDown;
-        if (peak > 1e-6) { h3 = coreH3 * std::exp (0.4 * std::log (peak)); invPeak2 = 1 / (peak * peak); }
+        if (peak > 1e-6) { h3 = colour * coreH3 * std::exp (0.4 * std::log (peak)); invPeak2 = 1 / (peak * peak); }
         else h3 = 0;
         const double e = x * x;
         env1 += (e - env1) * envUp;
         env += (env1 - env) * (env1 > env ? envUp : envDown);
         const double m = env / (1 + 0.5 * env);        // bounded, even on a very hot signal
-        h2 = tubeH2 * (1 + memH2 * m);
-        sag = 1 - memSag * m;
+        h2 = colour * tubeH2 * (1 + memH2 * m);
+        sag = 1 - colour * memSag * m;
     }
     inline double tube (double v) const
     {
@@ -927,7 +931,7 @@ struct Warm
         const double r2 = std::min (1.0, v * v * invPeak2);
         v += h3 * v * (3 - 4 * r2);
         const double u = sag * (v + h2 * v * v);
-        return std::tanh (tubeG * u) / tubeG;
+        return u + colour * (std::tanh (tubeG * u) / tubeG - u);
     }
     // straight up to the limit, then flat, with a short rounded knee (that of the hardware)
     static inline double clipStep (double u)
@@ -947,6 +951,7 @@ struct Warm
         drive = driveT + (drive - driveT) * driveSm;   // calibration changes glide
         slewDrive = slewDriveT + (slewDrive - slewDriveT) * driveSm;
         roll = rollT + (roll - rollT) * driveSm;
+        colour = colourT + (colour - colourT) * driveSm;
         heat = std::max (std::abs (x) * drive, heat * heatDecay);
         follow (x * drive);
         hb1.upsample (x, a, b);
@@ -971,7 +976,7 @@ struct Warm
 // the flux goes through a sine curve with a small magnetising bias (after Airwindows Coils /
 // Coils2: sin() saturation with an offset, MIT licence), then is differentiated back. In the
 // linear zone the round trip is exact, so small boosts stay clean; big low boosts on a hot mix
-// round off and thicken. Levels follow the tube's side of the Warm calibration.
+// round off and thicken. Level and share follow the tube's side of the Warm calibration.
 struct Inductor
 {
     static constexpr double refHz = 100, satS = 7.0, bias = 0.02;
@@ -1294,7 +1299,7 @@ private:
     {
         if (warmMix <= 0 || k >= 2) return d;
         const double dr = warm[c].drive;
-        return d + (ind[c][k].tick (d * dr) / dr - d) * warmMix;
+        return d + (ind[c][k].tick (d * dr) / dr - d) * warmMix * warm[c].colour;
     }
 
     void resetStates()

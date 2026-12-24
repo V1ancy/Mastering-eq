@@ -11,7 +11,8 @@ Warm (interrupteur) : caractère d'EQ passif façon Manley Massive Passive. Éta
 noyau et lampe (H3 devant H2 comme sur les enregistrements de la vraie machine, environ 0,075 % à +4 dBu, couleur qui tient dans les
 passages calmes, grande réserve, légère mémoire après un passage fort) suivie d'une limitation de slew.
 CAL dose les deux : à -18, slew très léger (17 kHz à 0 dBFS) ; à -24, slew calé sur le mode Warm du museq (courbes du manuel
-Elysia p. 13 : limite 8,5 kHz à +18 dBu, légère pente fixe, -3 dB à 21 kHz). Sous -18, lampe et inductance ne montent que de moitié en dB.
+Elysia p. 13 : limite 8,5 kHz à +18 dBu, légère pente fixe, -3 dB à 21 kHz). Entre les deux, noyau, lampe et
+inductance se dosent (deux tiers à -21, un tiers à -24) : -18 = Massive Passive, -24 = arrondi du museq avec une touche de Massive.
 Saturation d'inductance sur les boosts des bandes Low et Bottom (flux intégré, courbe sinus avec biais de magnétisation,
 d'après Airwindows Coils/Coils2, licence MIT) : propre sur les petits boosts, du poids sur les gros boosts de grave.
 Les shelves Low et High gagnent une légère bosse au-dessus du coude (environ 0,25 dB à 6 dB de boost), miroir exact en Cut.
