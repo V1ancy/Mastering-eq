@@ -502,6 +502,53 @@ int main()
         CHECK (lvAfter < lvCold && lvAfter > 0.99 * lvCold, "memory on level");
     }
 
+    // Warm at -24 against the "Warm Frequency Response" plot of the museq manual (p. 13), 0 dBFS = +18 dBu
+    for (double fs : { 48000.0, 96000.0 })
+    {
+        auto gain = [&] (int cal, double dbu, double f)
+        {
+            Warm w; w.prepare (fs); w.setCal (warmCalTable()[cal]);
+            const double A = std::pow (10.0, (dbu - 18) / 20); const int n = (int) fs / 10; double s = 0, c = 0;
+            for (int i = 0; i < 6 * n; ++i)
+            {
+                const double y = w.tick (A * std::sin (2 * pi * f * i / fs));
+                if (i >= 5 * n) { s += y * std::sin (2 * pi * f * i / fs); c += y * std::cos (2 * pi * f * i / fs); }
+            }
+            return 20 * std::log10 (std::hypot (s, c) * 2 / n / A);
+        };
+        const double pts[][3] = { { 0, 5000, -0.25 }, { 0, 10000, -0.9 }, { 0, 20000, -2.9 }, { 12, 10000, -0.9 }, { 12, 20000, -2.9 },
+                                  { 18, 5000, -0.25 }, { 18, 10000, -1.1 }, { 18, 14000, -3.0 }, { 18, 20000, -5.4 },
+                                  { 24, 4000, -0.2 }, { 24, 5000, -0.6 }, { 24, 7000, -2.7 }, { 24, 10000, -5.3 }, { 24, 20000, -11.2 } };
+        double worst = 0, sum = 0;
+        for (auto& q : pts) { const double e = gain (4, q[0], q[1]) - q[2]; worst = std::max (worst, std::abs (e)); sum += e * e; }
+        std::printf ("museq warm @ %.0f: rms %.2f dB, worst %.2f dB over 14 points\n", fs, std::sqrt (sum / 14), worst);
+        CHECK (worst < 0.6, "museq slew off by %.2f dB", worst);
+        for (int cal = 0; cal < numWarmCal; ++cal)
+            std::printf ("  cal %.0f: 10 kHz at -18 dBFS %+.2f dB, at -6 %+.2f, at 0 %+.2f | 15 kHz at 0 %+.2f\n", warmCalTable()[cal], gain (cal, 0, 10000), gain (cal, 12, 10000), gain (cal, 18, 10000), gain (cal, 18, 15000));
+        CHECK (std::abs (gain (2, 18, 10000)) < 0.2, "the top should stay open at -18");
+    }
+    // tube: follows the calibration by half below -18
+    {
+        auto h2 = [] (int cal)
+        {
+            const int N = 1 << 14, k = 341; Warm w; w.prepare (48000); w.setCal (warmCalTable()[cal]);
+            for (int i = 0; i < 3 * N; ++i) w.tick (std::sin (2 * pi * k * (double) i / N));
+            std::vector<std::complex<double>> a ((size_t) N); for (int i = 0; i < N; ++i) a[(size_t) i] = w.tick (std::sin (2 * pi * k * (double) i / N));
+            fftInPlace (a, false); return 100 * std::hypot (std::abs (a[(size_t) (2 * k)]), std::abs (a[(size_t) (3 * k)])) / std::abs (a[(size_t) k]);
+        };
+        std::printf ("tube at 0 dBFS, 1 kHz: cal -12 %.2f %%, -18 %.2f %%, -21 %.2f %%, -24 %.2f %%\n", h2 (0), h2 (2), h2 (3), h2 (4));
+        CHECK (h2 (4) < 1.7 * h2 (2) && h2 (4) > 1.2 * h2 (2), "tube at -24");
+    }
+    // calibration changed while playing: no click
+    {
+        const double fs = 48000; const int n = 96000; Engine e; e.prepare (fs); e.waitForTable(); Params p; p.warm = true; e.setParams (p);
+        std::vector<float> l (n), r (n); for (int i = 0; i < n; ++i) l[i] = r[i] = (float) (0.5 * std::sin (2 * pi * 60 * i / fs));
+        for (int i = 0; i < n; i += 64) { if (i >= n / 2) p.warmCal = (i / 640) % numWarmCal; e.setParams (p); e.process (&l[i], &r[i], 64); }
+        double worst = 0; for (int i = n / 2 - 8; i < n; ++i) worst = std::max (worst, (double) std::abs (l[i] - 2 * l[i - 1] + l[i - 2]));
+        std::printf ("clicks, cal changes: %.1f dBFS\n", 20 * std::log10 (worst));
+        CHECK (worst < 1.5e-4, "cal changes click");
+    }
+
     // Warm tolerances: small left/right differences on Middle, Top, High only, none without Warm
     for (int warm = 0; warm < 2; ++warm)
     {
