@@ -70,12 +70,18 @@ private:
         P link {}, ms {}, warm {}, warmCal {}, match {}, bypass {}, solo {}, out {}, tilt {}, hpf {}, lpf {}, subMix {};
     } prm;
     void handleAsyncUpdate() override;   // SUB mixed phase: IR design + latency, on the message thread
-    void loadMixedPhaseIR (int hpfIndex);
+    static juce::AudioBuffer<float> designMixedPhaseIR (int hpfIndex, double sampleRate);
+    void installMixedPhaseIR (juce::AudioBuffer<float>&&, int hpfIndex);
+    void collectMixedPhaseIR();
+
+    // JUCE's Convolution must only be driven by one thread at a time, loading included: the
+    // message thread designs the response and leaves it here, the audio thread picks it up.
+    struct IrMail { juce::SpinLock lock; juce::AudioBuffer<float> ir; int hpf = -1; double rate = 0; } irMail;
 
     // SUB mixed phase: phase-correction FIR, zero-latency partitioned convolution (the latency
     // is the pure delay inside the IR, reported to the host)
     juce::dsp::Convolution subPhase { juce::dsp::Convolution::NonUniform { 512 } };
-    double sr = 48000;
+    std::atomic<double> sr { 48000 };
     // latency-aligned copy of the input for a clean Bypass while the FIR runs
     juce::AudioBuffer<double> dryRing, dryBlockD;
     juce::AudioBuffer<float> dryBlock, firBlock;

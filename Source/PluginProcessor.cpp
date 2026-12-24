@@ -106,7 +106,8 @@ void MasteringEqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     updateEngineParams();
     subPhase.prepare ({ sampleRate, (juce::uint32) juce::jmax (1, samplesPerBlock), 2 });
     const int h = (int) apvts.getRawParameterValue ("hpf")->load();
-    loadMixedPhaseIR (h);
+    { const juce::SpinLock::ScopedLockType lock (irMail.lock); irMail.hpf = -1; }
+    installMixedPhaseIR (designMixedPhaseIR (h, sampleRate), h);
     const bool mixed = apvts.getRawParameterValue ("submix")->load() > 0.5f;
     mixedOn.store (mixed); latencyIsMixed.store (mixed);
     setLatencySamples (mixed ? deq::mixedPhaseLength (sampleRate) / 2 : 0);
@@ -117,20 +118,45 @@ void MasteringEqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     dryBlockD.setSize (2, juce::jmax (1, samplesPerBlock)); dryBlockD.clear();
 }
 
-void MasteringEqProcessor::loadMixedPhaseIR (int hpfIndex)
+juce::AudioBuffer<float> MasteringEqProcessor::designMixedPhaseIR (int hpfIndex, double sampleRate)
 {
-    const double fc = deq::hpfTable()[juce::jlimit (0, deq::numHpf - 1, hpfIndex)];
-    const auto ir = deq::mixedPhaseIR (fc, sr);
+    const auto ir = deq::mixedPhaseIR (deq::hpfTable()[juce::jlimit (0, deq::numHpf - 1, hpfIndex)], sampleRate);
     juce::AudioBuffer<float> b (1, (int) ir.size());
     b.copyFrom (0, 0, ir.data(), (int) ir.size());
-    subPhase.loadImpulseResponse (std::move (b), sr, juce::dsp::Convolution::Stereo::no, juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::no);
+    return b;
+}
+
+// audio thread, or prepareToPlay (the host never runs both at once)
+void MasteringEqProcessor::installMixedPhaseIR (juce::AudioBuffer<float>&& ir, int hpfIndex)
+{
+    subPhase.loadImpulseResponse (std::move (ir), sr, juce::dsp::Convolution::Stereo::no, juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::no);
     loadedHpf.store (hpfIndex);
+}
+
+void MasteringEqProcessor::collectMixedPhaseIR()
+{
+    const juce::SpinLock::ScopedTryLockType lock (irMail.lock);   // busy: next block
+    if (! lock.isLocked() || irMail.hpf < 0) return;
+    if (juce::exactlyEqual (irMail.rate, sr.load())) installMixedPhaseIR (std::move (irMail.ir), irMail.hpf);
+    irMail.hpf = -1;
 }
 
 void MasteringEqProcessor::handleAsyncUpdate()
 {
     const int h = wantedHpf.load();
-    if (h != loadedHpf.load()) loadMixedPhaseIR (h);
+    const double rate = sr.load();
+    bool waiting = false;
+    {
+        const juce::SpinLock::ScopedLockType lock (irMail.lock);
+        waiting = irMail.hpf == h && juce::exactlyEqual (irMail.rate, rate);
+    }
+    if (h != loadedHpf.load() && ! waiting)
+    {
+        auto ir = designMixedPhaseIR (h, rate);
+        const juce::SpinLock::ScopedLockType lock (irMail.lock);
+        std::swap (irMail.ir, ir);
+        irMail.hpf = h; irMail.rate = rate;
+    }
     const bool mixed = mixedOn.load();
     if (mixed != latencyIsMixed.load())
     {
@@ -179,6 +205,7 @@ void MasteringEqProcessor::processAny (juce::AudioBuffer<Sample>& buffer, juce::
 
     if (mixed)
     {
+        collectMixedPhaseIR();
         if (! wasMixed) subPhase.reset();   // no stale history from the last time it ran
         // the correction FIR runs in 32-bit float; everything else follows the host precision
         if constexpr (std::is_same_v<Sample, float>)
