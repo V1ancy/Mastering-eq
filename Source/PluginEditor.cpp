@@ -4,13 +4,14 @@ using namespace juce;
 
 namespace
 {
-constexpr float panY0 = 64.0f, panY1 = 446.0f, panYm = (panY0 + panY1) * 0.5f;
-constexpr float colW = 126.4f, gainY = 186.0f, btnY = 254.0f, freqY = 342.0f;
-const float colX0[2] = { 58.0f, 910.0f };
-const char* bandTitle[deq::numBands] = { "LOW", "BOTTOM", "MIDDLE", "TOP", "HIGH" };
+// facade layout, in base pixels
+constexpr float rowY = 125.0f, rowH = 384.0f, panelX = 20.0f, bandPitch = 128.75f, midX = 794.0f;
+const float bandX0[2] = { 98.0f, 975.0f };                       // centre of the first band of each side
+const juce::Rectangle<int> tipArea (436, 52, 326, 66), heatArea (733, 455, 122, 8);
+const char* bandTitle[deq::numBands] = { "low", "bottom", "middle", "top", "high" };
 const int gainLabelSteps[] = { 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22 };
 
-String utf (const std::string& s) { return String::fromUTF8 (s.c_str()); }
+String utf (const std::string& s) { return String::fromUTF8 (s.c_str()).replaceCharacter ('.', ','); }
 }
 
 // ============================================================ StepKnob
@@ -25,51 +26,58 @@ StepKnob::StepKnob()
 
 void StepKnob::paint (Graphics& g)
 {
-    const auto c = getLocalBounds().toFloat().getCentre().withY ((float) getHeight() * 0.5f);
-    const float R = radius;
-    const float pos = (float) valueToProportionOfLength (getValue());
+    const Point<float> c ((float) getWidth() * 0.5f, centreY);
+    const float R = radius, pos = (float) valueToProportionOfLength (getValue());
     const float a0 = -0.75f * MathConstants<float>::pi, span = 1.5f * MathConstants<float>::pi;
+    const int current = roundToInt (pos * (float) (steps - 1));
 
-    const Colour tick = onPanel ? ui::panelTick : Colour (0xff55585e);
-    const Colour ink = onPanel ? ui::panelInk : ui::capSub;
-
-    // ticks
     std::vector<bool> labelled ((size_t) steps, false);
     for (auto& l : labels) if (l.first >= 0 && l.first < steps) labelled[(size_t) l.first] = true;
     for (int k = 0; k < steps; ++k)
     {
         const float a = a0 + span * (float) k / (float) (steps - 1);
         const bool lg = labelled[(size_t) k];
-        g.setColour (tick.withAlpha (lg ? 1.0f : 0.8f));
-        g.drawLine (Line<float> (ui::polar (c, R + 5, a), ui::polar (c, R + (lg ? 10.0f : 7.5f), a)), lg ? 1.5f : 1.0f);
+        g.setColour (ui::ink.withAlpha (lg ? 1.0f : 0.6f));
+        g.drawLine (Line<float> (ui::polar (c, R + 11, a), ui::polar (c, R + (lg ? 15.0f : 13.0f), a)), lg ? 1.6f : 1.0f);
     }
-    // scale text
-    g.setFont (ui::font (onPanel ? 8.5f : 8.0f, 2));
-    g.setColour (ink);
+    g.setColour (ui::ink);
     for (auto& l : labels)
     {
         const float a = a0 + span * (float) l.first / (float) (steps - 1);
-        const auto p = ui::polar (c, R + 20.0f, a);
-        g.drawText (l.second, Rectangle<float> (p.x - 18, p.y - 6, 36, 12), Justification::centred, false);
+        const auto p = ui::polar (c, R + 25.0f + std::abs (std::sin (a)) * (l.second.length() > 2 ? 5.0f : 1.0f), a);
+        g.setFont (ui::font (11.0f, l.first == current ? 3 : 1));
+        g.drawText (l.second, Rectangle<float> (p.x - 18, p.y - 7, 36, 14), Justification::centred, false);
     }
 
-    ui::drawSilverKnob (g, c, R, a0 + span * pos, onPanel ? Colour (0xff04140d) : Colour (0xff000000));
+    // value arc: white, coral when the band cuts
+    const auto arc = [&] (float from, float to) { Path p; p.addCentredArc (c.x, c.y, R + 6, R + 6, 0, from, to, true); return p; };
+    g.setColour (ui::ink.withAlpha (0.18f));
+    g.strokePath (arc (a0, a0 + span), PathStrokeType (5.0f));
+    const float start = bipolar ? 0.5f : 0.0f;
+    if (std::abs (pos - start) > 0.001f)
+    {
+        const auto v = arc (a0 + span * jmin (start, pos), a0 + span * jmax (start, pos));
+        const auto col = cutting && cutting() ? ui::coral : Colours::white;
+        g.setColour (col.withAlpha (0.35f)); g.strokePath (v, PathStrokeType (10.0f));
+        g.setColour (col);                   g.strokePath (v, PathStrokeType (4.0f));
+    }
 
-    // readout in the gap at the bottom of the scale
+    ui::drawKnob (g, c, R, a0 + span * pos, isMouseOverOrDragging());
+
     if (readout)
     {
         const auto [v, u] = readout();
-        const float y = c.y + R + 1.0f;
-        auto fv = ui::font (onPanel ? 11.0f : 10.0f, onPanel ? 3 : 2), fu = ui::font (9.0f, 1);
-        const float wv = GlyphArrangement::getStringWidth (fv, v), wu = u.isEmpty() ? 0.0f : GlyphArrangement::getStringWidth (fu, u) + 3.0f;
-        const float x = c.x - (wv + wu) * 0.5f;
-        g.setFont (fv); g.setColour (onPanel ? Colours::white : ui::capInk);
-        g.drawText (v, Rectangle<float> (x, y, wv + 2, 14), Justification::centredLeft, false);
-        if (u.isNotEmpty())
-        {
-            g.setFont (fu); g.setColour (onPanel ? ui::panelSub : ui::capSub);
-            g.drawText (u, Rectangle<float> (x + wv + 3, y + 1, wu + 2, 13), Justification::centredLeft, false);
-        }
+        const String t = u.isEmpty() ? v : v + " " + u;
+        const auto f = ui::font (14.0f, 2);
+        const float w = jmax (valueW, GlyphArrangement::getStringWidth (f, t) + 12.0f);
+        const Rectangle<float> box (c.x - w * 0.5f, valueY, w, 22.0f);
+        g.setColour (Colours::white.withAlpha (0.55f));
+        g.fillRoundedRectangle (box, 5.0f);
+        g.setColour (ui::ink.withAlpha (0.12f));
+        g.drawLine (box.getX() + 4, box.getY() + 0.6f, box.getRight() - 4, box.getY() + 0.6f, 1.2f);
+        g.setColour (ui::ink);
+        g.setFont (f);
+        g.drawText (t, box, Justification::centred, false);
     }
 }
 
@@ -85,129 +93,139 @@ void StepBar::setup()
 
 void StepBar::paint (Graphics& g)
 {
-    const float h = (float) getHeight(), cy = h * 0.5f;
-    const float x0 = textW + 10.0f, x1 = (float) getWidth() - 10.0f;
+    const float W = (float) getWidth(), x0 = 14.0f, x1 = W - 14.0f;
     const int steps = (int) std::round (getMaximum() - getMinimum()) + 1;
+    const float pos = (float) valueToProportionOfLength (getValue());
 
-    // name + value, engraved
-    g.setFont (ui::font (9.0f, 3, 0.25f));
-    const float nameW = GlyphArrangement::getStringWidth (ui::font (9.0f, 3, 0.25f), name) + 8.0f;
-    ui::engraved (g, name, { 0, cy - 7, nameW, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
-    g.setFont (ui::font (10.5f, 2));
-    ui::engraved (g, readout ? readout() : String(), { nameW, cy - 7, textW - nameW + 6, 14 }, Justification::centredLeft, ui::engrave, 0.45f);
+    g.setColour (ui::ink);
+    g.setFont (ui::font (14.0f, 2));
+    g.drawText (name, Rectangle<float> (0, 0, W * 0.5f, 20), Justification::centredLeft, false);
+    g.setFont (ui::font (14.0f, 1));
+    g.drawText (readout ? readout() : String(), Rectangle<float> (W * 0.4f, 0, W * 0.6f, 20), Justification::centredRight, false);
 
-    // ticks above and below the slot, centre (0 dB) longer
     for (int k = 0; k < steps; ++k)
     {
         const float x = x0 + (x1 - x0) * (float) k / (float) (steps - 1);
-        const bool centre = centreTick ? k == steps / 2 : k == 0, major = centreTick ? (k % 4) == 0 : true;
-        const float len = centre ? 7.0f : (major ? 5.0f : 3.0f);
-        g.setColour (ui::engraveSoft.withAlpha (centre ? 0.95f : 0.7f));
-        g.drawLine (x, cy - 5 - len, x, cy - 5, centre ? 1.4f : 1.0f);
-        g.drawLine (x, cy + 5, x, cy + 5 + len, centre ? 1.4f : 1.0f);
+        g.fillRect (x - 0.5f, 45.0f, 1.0f, centreTick && k % 4 != 0 ? 4.0f : 6.0f);
     }
-    // recessed slot
-    const Rectangle<float> slot (x0 - 4, cy - 2.5f, x1 - x0 + 8, 5.0f);
-    g.setColour (Colours::white.withAlpha (0.55f)); g.fillRoundedRectangle (slot.translated (0, 1.0f), 2.5f);
-    g.setColour (Colour (0xff2a2b2e)); g.fillRoundedRectangle (slot, 2.5f);
 
-    // silver thumb
-    const float pos = (float) valueToProportionOfLength (getValue());
-    const float tx = x0 + (x1 - x0) * pos;
-    const Rectangle<float> th (tx - 6.0f, cy - 9.0f, 12.0f, 18.0f);
-    DropShadow (Colours::black.withAlpha (0.4f), 4, { 0, 2 }).drawForRectangle (g, th.toNearestInt());
-    ColourGradient sg (ui::capTop, th.getX(), th.getY(), ui::capBot, th.getX(), th.getBottom(), false);
-    sg.addColour (0.5, ui::capMid);
-    g.setGradientFill (sg); g.fillRoundedRectangle (th, 2.5f);
-    g.setColour (Colour (0xff5c5f65)); g.drawRoundedRectangle (th, 2.5f, 1.0f);
-    g.setColour (Colour (0xff2a2c30)); g.drawLine (tx, th.getY() + 4, tx, th.getBottom() - 4, 1.2f);
+    const Rectangle<float> slot (0, 24.0f, W, 18.0f);
+    g.setColour (Colours::white.withAlpha (0.7f)); g.fillRoundedRectangle (slot.translated (0, 1.0f), 9.0f);
+    ColourGradient sg (Colour (0xffb4c4a4), 0, slot.getY(), Colour (0xffc8d6b6), 0, slot.getBottom(), false);
+    g.setGradientFill (sg); g.fillRoundedRectangle (slot, 9.0f);
+    g.setColour (ui::ink.withAlpha (0.18f));
+    g.drawRoundedRectangle (slot.reduced (0.5f), 8.5f, 1.0f);
+
+    const float tx = x0 + (x1 - x0) * pos, from = centreTick ? (x0 + x1) * 0.5f : x0 - 5.0f;
+    if (std::abs (tx - from) > 6.0f)
+    {
+        g.setColour (Colours::white);
+        g.fillRoundedRectangle (jmin (from, tx), 30.0f, std::abs (tx - from), 6.0f, 3.0f);
+    }
+    const Rectangle<float> th (tx - 13.0f, 25.0f, 26.0f, 16.0f);
+    g.setColour (ui::ink.withAlpha (0.14f)); g.fillRoundedRectangle (th.translated (0, 2.5f).expanded (0.6f), 5.0f);
+    g.setColour (ui::ink.withAlpha (0.20f)); g.fillRoundedRectangle (th.translated (0, 1.2f), 5.0f);
+    ColourGradient tg (Colour (0xffb9c0be), th.getX(), 0, Colour (0xffb9c0be), th.getRight(), 0, false);
+    tg.addColour (0.45, Colour (0xfff6f8f7));
+    g.setGradientFill (tg); g.fillRoundedRectangle (th, 5.0f);
+    g.setColour (Colours::white.withAlpha (0.7f)); g.drawLine (th.getX() + 4, th.getY() + 0.7f, th.getRight() - 4, th.getY() + 0.7f, 1.0f);
 }
 
-// ============================================================ LedButton
-LedButton::LedButton (const String& label, Colour l, bool panel) : ToggleButton (label), led (l), onPanel (panel)
+// ============================================================ FaceButton
+FaceButton::FaceButton (Kind k, Path sym, Colour c, const String& text) : ToggleButton (text), kind (k), symbol (std::move (sym)), led (c)
 {
     setClickingTogglesState (true);
 }
 
-void LedButton::paintButton (Graphics& g, bool highlighted, bool)
+void FaceButton::paintButton (Graphics& g, bool hover, bool)
 {
-    const float r = radius;
-    const Point<float> c ((float) getWidth() * 0.5f, r + 2.0f);
-    ui::drawLedButton (g, c, r, getToggleState(), led, highlighted);
-    g.setFont (ui::font (onPanel ? 8.0f : 8.5f, 3, 0.1f));
-    g.setColour (onPanel ? ui::panelLed : ui::engrave);
-    g.drawText (getButtonText(), Rectangle<float> (0, c.y + r + 4, (float) getWidth(), 11), Justification::centred, false);
+    const bool isOn = getToggleState();
+    const auto b = getLocalBounds().toFloat();
+
+    if (kind == ring)
+    {
+        const Point<float> c (18.0f, b.getCentreY());
+        if (isOn) ui::glow (g, c, 11.0f, 18.0f, led.withAlpha (led == Colours::white ? 0.85f : 0.55f));
+        g.setColour (Colours::white.withAlpha (0.45f)); g.fillEllipse (ui::disc ({ c.x, c.y + 1.0f }, 12.0f));
+        g.setColour (isOn ? led : Colour (0xff6f8f62));   g.fillEllipse (ui::disc (c, 12.0f));
+        ColourGradient dome (Colour (hover ? 0xff86a28d : 0xff6f8a76), c.x - 1.5f, c.y - 4.0f, Colour (0xff2f4a39), c.x + 5.0f, c.y + 5.0f, true);
+        g.setGradientFill (dome); g.fillEllipse (ui::disc (c, 9.0f));
+        if (! symbol.isEmpty()) ui::drawSymbol (g, symbol, { 46.0f, c.y }, 26.0f, ui::ink, 1.6f);
+        return;
+    }
+    if (kind == icon)
+    {
+        const auto c = b.getCentre();
+        if (isOn) { ui::glow (g, c, 12.0f, 17.0f, led.withAlpha (0.4f)); g.setColour (led); g.fillEllipse (ui::disc (c, 13.0f)); }
+        else if (hover) { g.setColour (Colours::white.withAlpha (0.35f)); g.fillEllipse (ui::disc (c, 13.0f)); }
+        ui::drawSymbol (g, symbol, { c.x, c.y - 0.5f }, 23.0f, isOn ? Colours::white : ui::ink, 1.7f);
+        return;
+    }
+
+    if (kind == warm) ui::drawPill (g, b, isOn, hover, ui::warmHi, ui::warmLo);
+    else              ui::drawPill (g, b, isOn, hover);
+    const auto col = isOn ? Colours::white : ui::ink;
+    if (! symbol.isEmpty())
+    {
+        const float shift = extra.isEmpty() ? 0.0f : -24.0f;
+        ui::drawSymbol (g, symbol, { b.getCentreX() + shift, b.getCentreY() - 1.0f }, 22.0f, col, 1.7f);
+        if (extra.isNotEmpty())
+        {
+            g.setColour (col); g.setFont (ui::font (13.0f, 2));
+            g.drawText (extra, b.withTrimmedLeft (b.getWidth() * 0.5f - 8.0f).translated (0, -1.0f), Justification::centredLeft, false);
+        }
+        return;
+    }
+    g.setColour (col);
+    g.setFont (ui::font (kind == warm ? 17.0f : 13.0f, kind == warm ? 2 : 1));
+    g.drawText (getButtonText(), b.translated (0, -1.0f), Justification::centred, false);
 }
 
 // ============================================================ PillLook
 PillLook::PillLook()
 {
-    setColour (PopupMenu::backgroundColourId, Colour (0xfff4f1ea));
-    setColour (PopupMenu::textColourId, ui::engrave);
-    setColour (PopupMenu::highlightedBackgroundColourId, ui::panelMid);
-    setColour (PopupMenu::highlightedTextColourId, ui::panelInk);
-    setColour (ComboBox::textColourId, Colour (0xffd8dadd));
-    setColour (TextButton::textColourOffId, Colour (0xffd8dadd));
-    setColour (TextButton::textColourOnId, Colour (0xff1e1f22));
-    setColour (TooltipWindow::backgroundColourId, Colour (0xfffbfaf6));
-}
-
-static void pill (Graphics& g, Rectangle<float> r, bool on, bool hover)
-{
-    const float h = r.getHeight();
-    g.setColour (Colours::white.withAlpha (0.35f));
-    g.drawRoundedRectangle (r.translated (0, 1.0f), h * 0.5f, 1.0f);
-    if (on)
-    {
-        g.setColour (ui::cream);
-        g.fillRoundedRectangle (r, h * 0.5f);
-        g.setColour (Colour (0xffc9c0ac));
-        g.drawRoundedRectangle (r.reduced (0.5f), h * 0.5f, 1.0f);
-        return;
-    }
-    ColourGradient gr (Colour (hover ? 0xff4a4c51 : 0xff3e4045), r.getX(), r.getY(), Colour (0xff2f3135), r.getX(), r.getBottom(), false);
-    g.setGradientFill (gr);
-    g.fillRoundedRectangle (r, h * 0.5f);
-    g.setColour (Colour (0xff2b2d31));
-    g.drawRoundedRectangle (r.reduced (0.5f), h * 0.5f, 1.0f);
+    setColour (PopupMenu::backgroundColourId, Colour (0xfff8fbee));
+    setColour (PopupMenu::textColourId, ui::ink);
+    setColour (PopupMenu::highlightedBackgroundColourId, ui::on);
+    setColour (PopupMenu::highlightedTextColourId, Colours::white);
+    setColour (ComboBox::textColourId, ui::ink);
 }
 
 void PillLook::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool hover, bool)
 {
-    pill (g, b.getLocalBounds().toFloat().reduced (1.0f, 2.0f), b.getToggleState(), hover);
+    ui::drawPill (g, b.getLocalBounds().toFloat(), b.getToggleState(), hover);
 }
 
 void PillLook::drawButtonText (Graphics& g, TextButton& b, bool, bool)
 {
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    const bool on = b.getToggleState();
-    auto r = b.getLocalBounds().toFloat();
-    if (b.getProperties()["led"])
-    {
-        const auto col = b.getProperties()["ledOn"] ? Colour (0xffe3a748) : Colour (0xff6b6863);
-        const float d = 7.0f, x = r.getX() + 11.0f;
-        g.setColour (col);
-        g.fillEllipse (x, r.getCentreY() - d * 0.5f, d, d);
-        r.removeFromLeft (14.0f);
-    }
-    g.setColour (on ? Colour (0xff1e1f22) : Colour (0xffd8dadd));
-    g.drawText (b.getButtonText(), r, Justification::centred, false);
+    g.setColour (b.getToggleState() ? Colours::white : ui::ink);
+    g.drawText (b.getButtonText(), b.getLocalBounds().toFloat().translated (0, -1.0f), Justification::centred, false);
 }
 
 void PillLook::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox& box)
 {
-    pill (g, Rectangle<float> (0, 0, (float) w, (float) h).reduced (1.0f, 2.0f), false, box.isMouseOver (true));
+    if (! box.getProperties().contains ("flat")) ui::drawPill (g, { 0, 0, (float) w, (float) h }, false, box.isMouseOver (true));
     Path arrow;
-    const float ax = (float) w - 16.0f, ay = (float) h * 0.5f;
-    arrow.addTriangle (ax - 3.5f, ay - 1.5f, ax + 3.5f, ay - 1.5f, ax, ay + 2.5f);
-    g.setColour (Colour (0xffa8abb0));
-    g.fillPath (arrow);
+    const float ax = (float) w - 16.0f, ay = (float) h * 0.5f - 0.5f;
+    arrow.startNewSubPath (ax - 4.0f, ay - 2.0f); arrow.lineTo (ax, ay + 2.0f); arrow.lineTo (ax + 4.0f, ay - 2.0f);
+    g.setColour (ui::ink);
+    g.strokePath (arrow, PathStrokeType (1.5f, PathStrokeType::curved, PathStrokeType::rounded));
 }
 
 void PillLook::positionComboBoxText (ComboBox& box, Label& label)
 {
-    label.setBounds (8, 1, box.getWidth() - 28, box.getHeight() - 2);
+    const bool flat = box.getProperties().contains ("flat");
+    label.setBounds (flat ? 0 : 8, 0, box.getWidth() - (flat ? 27 : 36), box.getHeight() - 1);
+    label.setBorderSize ({ 0, 5, 0, 0 });
     label.setFont (getComboBoxFont (box));
+}
+
+void PillLook::drawComboBoxTextWhenNothingSelected (Graphics& g, ComboBox& box, Label& label)
+{
+    g.setColour (ui::ink);
+    g.setFont (getComboBoxFont (box));
+    g.drawText (box.getTextWhenNothingSelected(), label.getBounds().withTrimmedLeft (5), Justification::centredLeft, false);
 }
 
 // ============================================================ View
@@ -248,10 +266,13 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
             addAndMakeVisible (fk);
             fk.setDoubleClickReturnValue (true, deq::freqDefault[b]);
 
-            inBtn[c][b] = std::make_unique<LedButton> ("IN", ui::ledWhite);
-            cutBtn[c][b] = std::make_unique<LedButton> ("CUT", ui::ledRed);
-            swBtn[c][b] = std::make_unique<LedButton> ((b == 0 || b == 4) ? "FILTER" : "NARROW", ui::ledRed);
-            soloBtn[c][b] = std::make_unique<LedButton> ("S", ui::ledAmber);
+            fk.radius = 24.0f; fk.centreY = 58.0f; fk.valueY = 106.0f; fk.valueW = 72.0f;
+            gk.cutting = [this, c, b] { return param (ids::cut (srcChannel (c), b)) > 0.5f; };
+
+            inBtn[c][b] = std::make_unique<FaceButton> (FaceButton::ring);
+            cutBtn[c][b] = std::make_unique<FaceButton> (FaceButton::ring, ui::symCut(), ui::coral);
+            swBtn[c][b] = std::make_unique<FaceButton> (FaceButton::ring, b == 0 ? ui::symLowCut() : b == 4 ? ui::symHighCut() : ui::symNarrow(), ui::coral);
+            soloBtn[c][b] = std::make_unique<FaceButton> (FaceButton::icon, ui::symSolo(), ui::solo);
             for (auto* bt : { inBtn[c][b].get(), cutBtn[c][b].get(), swBtn[c][b].get(), soloBtn[c][b].get() }) addAndMakeVisible (*bt);
             swBtn[c][b]->onStateChange = [&gk] { gk.repaint(); };
             cutBtn[c][b]->onStateChange = [&gk] { gk.repaint(); };
@@ -276,12 +297,12 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
 
     auto setupCenterKnob = [this] (StepKnob& k, const String& id, std::vector<std::pair<int, String>> labels, std::function<std::pair<String, String>()> ro, double dflt)
     {
-        k.steps = 23; k.radius = 21.0f; k.onPanel = false; k.labels = std::move (labels); k.readout = std::move (ro);
+        k.steps = 49; k.radius = 36.0f; k.centreY = 72.0f; k.valueY = 123.0f; k.valueW = 64.0f; k.bipolar = true; k.labels = std::move (labels); k.readout = std::move (ro);
         addAndMakeVisible (k);
         k.setDoubleClickReturnValue (true, dflt);
         (void) id;
     };
-    setupCenterKnob (outKnob, "out", { { 0, String::fromUTF8 ("−12") }, { 11, "0" }, { 22, "+12" } },
+    setupCenterKnob (outKnob, "out", { { 0, String::fromUTF8 ("−12") }, { 12, String::fromUTF8 ("−6") }, { 24, "0" }, { 36, "+6" }, { 48, "+12" } },
                      [this] { const float v = param ("out"); return std::make_pair (utf (deq::gainLabel (v)), String ("dB")); }, 0.0);
     outAtt = std::make_unique<SliderAtt> (proc.apvts, "out", outKnob);
     outKnob.setDoubleClickReturnValue (true, 0.0);
@@ -297,16 +318,13 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     tiltAtt = std::make_unique<SliderAtt> (proc.apvts, "tilt", tiltBar);
     tiltBar.setDoubleClickReturnValue (true, deq::tiltZero);
     tiltBar.onValueChange = [this] { tiltBar.repaint(); };
-    auto freqText = [] (double f) { return f == 0 ? String ("Off") : utf (deq::freqLabelLong (f)); };
-    hpfBar.textW = 88.0f; lpfBar.textW = 108.0f;
+    auto freqText = [] (double f) { return f == 0 ? String ("off") : utf (deq::freqLabelLong (f)); };
     hpfBar.readout = [this, freqText] { return freqText (deq::hpfTable()[jlimit (0, deq::numHpf - 1, (int) param ("hpf"))]); };
     lpfBar.readout = [this, freqText] { return freqText (deq::lpfTable()[jlimit (0, deq::numLpf - 1, (int) param ("lpf"))]); };
     for (auto* b : { &hpfBar, &lpfBar }) { addAndMakeVisible (*b); b->onValueChange = [b] { b->repaint(); }; }
     hpfAtt = std::make_unique<SliderAtt> (proc.apvts, "hpf", hpfBar);
     lpfAtt = std::make_unique<SliderAtt> (proc.apvts, "lpf", lpfBar);
     hpfBar.setDoubleClickReturnValue (true, 0);
-    subMixBtn.setLookAndFeel (&pillLook);
-    subMixBtn.setClickingTogglesState (true);
     addAndMakeVisible (subMixBtn);
     subMixAtt = std::make_unique<ButtonAtt> (proc.apvts, "submix", subMixBtn);
     setTip (subMixBtn, String::fromUTF8 ("Phase mixte pour le SUB : annule la rotation de phase du coupe-bas au-dessus de 50 Hz (le grave de la 808 reste calé sur ses harmoniques). Ajoute environ 85 ms de latence, compensée par le DAW."));
@@ -320,10 +338,11 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     msAtt = std::make_unique<ButtonAtt> (proc.apvts, "ms", msBtn);
     linkAtt = std::make_unique<ButtonAtt> (proc.apvts, "link", linkBtn);
     matchAtt = std::make_unique<ButtonAtt> (proc.apvts, "match", matchBtn);
-    setTip (warmBtn, String::fromUTF8 ("Warm : étage de sortie coloré (limitation de slew et harmoniques classe A, suréchantillonné). La LED de chauffe : vert = zone idéale, jaune = ça travaille, rouge = trop. Éteint, le trajet reste neutre."));
+    setTip (warmBtn, String::fromUTF8 ("Warm : étage de sortie coloré (limitation de slew et harmoniques classe A, suréchantillonné). La barre de chauffe : pleine = haut de la zone idéale, rouge = trop. Éteint, le trajet reste neutre."));
     calBox.setLookAndFeel (&pillLook);
-    for (int i = 0; i < deq::numWarmCal; ++i) calBox.addItem (String ("CAL ") + utf (deq::gainLabel (deq::warmCalTable()[i])), i + 1);
-    calBox.setJustificationType (Justification::centred);
+    calBox.getProperties().set ("flat", true);
+    for (int i = 0; i < deq::numWarmCal; ++i) calBox.addItem (String ("cal ") + utf (deq::gainLabel (deq::warmCalTable()[i])) + " dBFS", i + 1);
+    calBox.setJustificationType (Justification::centredRight);
     addAndMakeVisible (calBox);
     calAtt = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "warmcal", calBox);
     setTip (calBox, String::fromUTF8 ("Calibration du Warm : niveau numérique qui vaut 0 dBu analogique. Plus il est bas (−21, −24), plus l'étage chauffe à niveau égal ; le volume ne change pas. Se règle une fois selon le niveau de tes mixs."));
@@ -339,13 +358,13 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     addAndMakeVisible (presetBox);
     for (int i = 0; i < 2; ++i)
     {
-        abBtn[i].setButtonText (i == 0 ? "A" : "B");
+        abBtn[i].setButtonText (i == 0 ? "a" : "b");
         abBtn[i].setLookAndFeel (&pillLook);
         abBtn[i].setClickingTogglesState (false);
         abBtn[i].onClick = [this, i] { proc.selectAB (i); };
         addAndMakeVisible (abBtn[i]);
     }
-    copyBtn.setButtonText (String::fromUTF8 ("A → B"));
+    copyBtn.setButtonText (String::fromUTF8 ("a → b"));
     copyBtn.setLookAndFeel (&pillLook);
     copyBtn.onClick = [this] { proc.copyToOtherSlot(); };
     addAndMakeVisible (copyBtn);
@@ -355,7 +374,6 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
         b->setClickingTogglesState (true);
         addAndMakeVisible (*b);
     }
-    tipsBtn.getProperties().set ("led", true);
     bypassAtt = std::make_unique<ButtonAtt> (proc.apvts, "bypass", bypassBtn);
     tipsAtt = std::make_unique<ButtonAtt> (proc.apvts, "tips", tipsBtn);
     setTip (presetBox, String::fromUTF8 ("Points de départ."));
@@ -363,7 +381,7 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     setTip (abBtn[1], String::fromUTF8 ("Deux mémoires pour comparer des réglages."));
     setTip (copyBtn, String::fromUTF8 ("Copie la mémoire active dans l'autre."));
     setTip (bypassBtn, String::fromUTF8 ("Contourne tout le plugin (fondu court, sans clic)."));
-    setTip (tipsBtn, String::fromUTF8 ("Affiche l'aide en bas de la façade."));
+    setTip (tipsBtn, String::fromUTF8 ("Affiche l'aide en haut de la façade."));
 
     linkBtn.onClick = [this]
     {
@@ -376,6 +394,7 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     lastLink = param ("link") > 0.5f;
     attachChannels();
     addMouseListener (this, true);
+    setOpaque (true);
     setSize (baseW, baseH);
     startTimerHz (20);
 }
@@ -385,7 +404,6 @@ MasteringEqView::~MasteringEqView()
     presetBox.setLookAndFeel (nullptr);
     calBox.setLookAndFeel (nullptr);
     for (auto& b : abBtn) b.setLookAndFeel (nullptr);
-    subMixBtn.setLookAndFeel (nullptr);
     for (auto* b : { &copyBtn, &bypassBtn, &tipsBtn }) b->setLookAndFeel (nullptr);
 }
 
@@ -423,214 +441,160 @@ void MasteringEqView::setParam (const String& id, float value)
 void MasteringEqView::mouseEnter (const MouseEvent& e)
 {
     for (auto* c = e.eventComponent; c != nullptr && c != this; c = c->getParentComponent())
-        if (c->getProperties().contains ("tip")) { tipText = c->getProperties()["tip"].toString(); repaint (0, 456, baseW, 44); return; }
+        if (c->getProperties().contains ("tip")) { tipText = c->getProperties()["tip"].toString(); repaint (tipArea); return; }
 }
 
-void MasteringEqView::mouseExit (const MouseEvent&) { tipText.clear(); repaint (0, 456, baseW, 44); }
+void MasteringEqView::mouseExit (const MouseEvent&) { tipText.clear(); repaint (tipArea); }
 
-float MasteringEqView::bandX (int side, int band) const { return colX0[side] + colW * ((float) band + 0.5f); }
+float MasteringEqView::bandX (int side, int band) const { return bandX0[side] + bandPitch * (float) band; }
 
 void MasteringEqView::resized()
 {
     for (int c = 0; c < 2; ++c)
         for (int b = 0; b < deq::numBands; ++b)
         {
-            const float cx = bandX (c, b);
-            gainKnob[c][b].setBounds (Rectangle<int> (124, 124).withCentre ({ (int) cx, (int) gainY }));
-            freqKnob[c][b].setBounds (Rectangle<int> (124, 124).withCentre ({ (int) cx, (int) freqY }));
-            const int bh = 42, top = (int) btnY - 14;
-            inBtn[c][b]->setBounds ((int) (cx - 46) - 15, top, 30, bh);
-            cutBtn[c][b]->setBounds ((int) (cx - 16) - 15, top, 30, bh);
-            swBtn[c][b]->setBounds ((int) (cx + 14) - 20, top, 40, bh);
-            soloBtn[c][b]->setBounds ((int) (cx + 46) - 12, top, 24, bh);
+            const int cx = roundToInt (bandX (c, b));
+            inBtn[c][b]->setBounds (cx - 62, 156, 36, 36);
+            soloBtn[c][b]->setBounds (cx + 26, 157, 34, 34);
+            gainKnob[c][b].setBounds (cx - 64, 187, 128, 124);
+            swBtn[c][b]->setBounds (cx - 65, 312, 62, 36);
+            cutBtn[c][b]->setBounds (cx - 1, 312, 62, 36);
+            freqKnob[c][b].setBounds (cx - 64, 347, 128, 130);
         }
 
-    outKnob.setBounds (Rectangle<int> (92, 92).withCentre ({ 800, 216 }));
-    const int bw = 56, bh = 44;
-    warmBtn.setBounds (760 - bw / 2, 272, bw, bh);
-    msBtn.setBounds (840 - bw / 2, 272, bw, bh);
-    linkBtn.setBounds (760 - bw / 2, 322, bw, bh);
-    matchBtn.setBounds (840 - bw / 2, 322, bw, bh);
-    calBox.setBounds (746, 392, 108, 22);
+    outKnob.setBounds (719, 161, 150, 146);
+    msBtn.setBounds (733, 325, 58, 30);
+    linkBtn.setBounds (797, 325, 58, 30);
+    matchBtn.setBounds (733, 359, 122, 30);
+    warmBtn.setBounds (733, 405, 122, 42);
+    calBox.setBounds (720, 468, 136, 26);
 
-    // tilt bar centred over the capsule, sub / ultra filters in the bottom corners
-    tiltBar.setBounds (560, 14, 480, 34);
-    hpfBar.setBounds (40, 456, 320, 34);
-    subMixBtn.setBounds (364, 460, 64, 26);
-    lpfBar.setBounds (baseW - 40 - 380, 456, 380, 34);
+    hpfBar.setBounds (782, 58, 190, 52);
+    subMixBtn.setBounds (984, 76, 34, 30);
+    tiltBar.setBounds (1046, 58, 300, 52);
+    lpfBar.setBounds (1374, 58, 190, 52);
 
-    presetBox.setBounds (40, 18, 170, 26);
-    abBtn[0].setBounds (216, 18, 34, 26);
-    abBtn[1].setBounds (252, 18, 34, 26);
-    copyBtn.setBounds (288, 18, 58, 26);
-    tipsBtn.setBounds (baseW - 40 - 70, 18, 70, 26);
-    bypassBtn.setBounds (baseW - 40 - 70 - 6 - 70, 18, 70, 26);
+    auto bar = Rectangle<int> (20, 14, baseW - 40, 32);
+    auto left  = [&] (Component& c, int w) { c.setBounds (bar.removeFromLeft (w)); bar.removeFromLeft (6); };
+    auto right = [&] (Component& c, int w) { c.setBounds (bar.removeFromRight (w)); bar.removeFromRight (6); };
+    left (abBtn[0], 34); left (abBtn[1], 34); left (copyBtn, 62);
+    right (bypassBtn, 70); right (tipsBtn, 50);
+    presetBox.setBounds (bar);
 }
 
+// side panels: rounded, with the inner edge curved around the capsule and the outer edge slightly bowed
 Path MasteringEqView::panelPath (bool left) const
 {
-    Path p;
-    auto X = [left] (float x) { return left ? x : (float) baseW - x; };
-    p.startNewSubPath (X (64), panY0);
-    p.lineTo (X (725), panY0);
-    p.quadraticTo (X (665), panYm, X (725), panY1);
-    p.lineTo (X (64), panY1);
-    p.quadraticTo (X (36), panY1, X (38), panY1 - 26);
-    p.quadraticTo (X (62), panYm, X (38), panY0 + 26);
-    p.quadraticTo (X (36), panY0, X (64), panY0);
-    p.closeSubPath();
+    Path p = Drawable::parseSVGPath ("M50 0L646 0Q696 0 690 46Q655 204 690 362Q696 408 646 408L50 408Q0 408 2 360Q14 204 2 48Q0 0 50 0Z");
+    auto t = AffineTransform::scale (1.0f, rowH / 408.0f).translated (panelX, rowY);
+    if (! left) t = t.followedBy (AffineTransform::scale (-1.0f, 1.0f).translated ((float) baseW, 0));
+    p.applyTransform (t);
     return p;
 }
 
 Path MasteringEqView::capsulePath() const
 {
-    Path p;
-    p.startNewSubPath (745, panY0 + 14);
-    p.quadraticTo (800, panY0 - 16, 855, panY0 + 14);
-    p.quadraticTo (910, panYm, 855, panY1 - 14);
-    p.quadraticTo (800, panY1 + 16, 745, panY1 - 14);
-    p.quadraticTo (690, panYm, 745, panY0 + 14);
-    p.closeSubPath();
+    Path p = Drawable::parseSVGPath ("M742 2Q774 -7 806 2Q838 9 846 48Q876 204 846 360Q838 399 806 406Q774 415 742 406Q710 399 702 360Q672 204 702 48Q710 9 742 2Z");
+    p.applyTransform (AffineTransform::scale (1.0f, rowH / 408.0f).translated (panelX, rowY));
     return p;
+}
+
+void MasteringEqView::drawBackground (Graphics& g) const
+{
+    ColourGradient face (ui::faceA, 700, 0, ui::faceC, 890, (float) baseH, false);
+    face.addColour (0.5, ui::faceB);
+    g.setGradientFill (face);
+    g.fillRect (0, 0, baseW, baseH);
+
+    for (bool left : { true, false })
+    {
+        const Path p = panelPath (left);
+        g.setColour (Colours::white.withAlpha (0.9f));
+        g.fillPath (p, AffineTransform::translation (0, 2.0f));
+        const ColourGradient pg (ui::panA, 0, rowY, ui::panB, 0, rowY + rowH, false);
+        g.setGradientFill (pg);
+        g.fillPath (p);
+        {
+            Graphics::ScopedSaveState ss (g);                                     // soft inner shadow
+            g.reduceClipRegion (p);
+            for (int i = 0; i < 12; ++i)
+            {
+                g.setColour (ui::shade.withAlpha (0.044f));
+                g.strokePath (p, PathStrokeType (2.0f + 2.6f * (float) i), AffineTransform::translation (0, 2.5f));
+            }
+        }
+        g.setColour (ui::shade.withAlpha (0.22f));
+        g.strokePath (p, PathStrokeType (1.0f));
+    }
+
+    const Path cap = capsulePath();
+    DropShadow (ui::shade.withAlpha (0.34f), 16, { 0, 6 }).drawForPath (g, cap);
+    ColourGradient lens (ui::lensA, 700, rowY, ui::lensC, 890, rowY + rowH, false);
+    lens.addColour (0.5, ui::lensB);
+    g.setGradientFill (lens);
+    g.fillPath (cap);
+    g.setColour (ui::shade.withAlpha (0.18f));
+    g.strokePath (cap, PathStrokeType (1.0f));
+
+    g.setColour (ui::name);
+    g.setFont (ui::font (46.0f, 3, -0.02f));
+    g.drawText ("mastering eq", 30, 52, 300, 62, Justification::centredLeft, false);
+    const float w = GlyphArrangement::getStringWidth (ui::font (46.0f, 3, -0.02f), "mastering eq");
+    g.setColour (ui::ink);
+    g.setFont (ui::font (13.0f, 1));
+    g.drawText ("dietcoke audio", Rectangle<float> (30.0f + w + 14.0f, 86, 110, 18), Justification::centredLeft, false);
+
+    g.setColour (ui::bandName);
+    g.setFont (ui::font (16.0f, 3));
+    for (int c = 0; c < 2; ++c)
+        for (int b = 0; b < deq::numBands; ++b)
+            g.drawText (bandTitle[b], Rectangle<float> (bandX (c, b) - 40, 163, 80, 22), Justification::centred, false);
+    g.setColour (ui::ink);
+    g.setFont (ui::font (16.0f, 2));
+    g.drawText ("out", Rectangle<float> (midX - 40, 137, 80, 24), Justification::centred, false);
 }
 
 void MasteringEqView::paint (Graphics& g)
 {
-    const auto bounds = getLocalBounds().toFloat();
-
-    // brushed ivory faceplate
-    ColourGradient face (ui::faceTop, 0, 0, ui::faceBot, 0, (float) baseH, false);
-    face.addColour (0.5, ui::faceMid);
-    g.setGradientFill (face);
-    g.fillRect (bounds);
-    for (int x = 0; x < baseW; x += 3)
+    // the facade itself is drawn once per window size
+    const float scale = jlimit (0.5f, 4.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (background.isNull() || std::abs (scale - backgroundScale) > 0.001f)
     {
-        g.setColour (Colours::white.withAlpha (0.10f)); g.fillRect ((float) x, 0.0f, 1.0f, (float) baseH);
-        g.setColour (Colours::black.withAlpha (0.025f)); g.fillRect ((float) x + 1, 0.0f, 2.0f, (float) baseH);
+        backgroundScale = scale;
+        background = Image (Image::RGB, roundToInt ((float) baseW * scale), roundToInt ((float) baseH * scale), true);
+        Graphics bg (background);
+        bg.addTransform (AffineTransform::scale (scale));
+        drawBackground (bg);
     }
-    g.setColour (Colours::white.withAlpha (0.5f)); g.drawLine (0, 0.5f, (float) baseW, 0.5f);
-    g.setColour (Colours::black.withAlpha (0.18f)); g.drawLine (0, (float) baseH - 1, (float) baseW, (float) baseH - 1, 2.0f);
+    g.drawImage (background, getLocalBounds().toFloat());
 
-    // screws
-    for (auto pt : { Point<float> (16, 22), Point<float> (16, baseH - 22), Point<float> (baseW - 16, 22), Point<float> (baseW - 16, baseH - 22) })
-    {
-        ColourGradient sg (Colour (0xffd9dbde), pt.x - 3, pt.y - 3, Colour (0xff6c6f74), pt.x + 5, pt.y + 6, true);
-        g.setGradientFill (sg);
-        g.fillEllipse (pt.x - 7, pt.y - 7, 14, 14);
-        g.setColour (Colour (0xff6b675f)); g.drawEllipse (pt.x - 7, pt.y - 7, 14, 14, 1.0f);
-        g.setColour (Colour (0xff3a3c40)); g.drawLine (pt.x - 4, pt.y - 2, pt.x + 4, pt.y + 2, 1.6f);
-    }
+    // channel letters, with the link symbol on the right side
+    const bool ms = param ("ms") > 0.5f, link = param ("link") > 0.5f;
+    g.setColour (ui::ink);
+    g.setFont (ui::font (20.0f, 3));
+    const float cl = bandX (0, 2), cr = bandX (1, 2);
+    g.drawText (ms ? "M" : "L", Rectangle<float> (cl - 20, 134, 40, 26), Justification::centred, false);
+    g.drawText (ms ? "S" : "R", Rectangle<float> (cr - (link ? 34.0f : 20.0f), 134, 40, 26), Justification::centred, false);
+    if (link) ui::drawSymbol (g, ui::symLink(), { cr + 13, 147.5f }, 22.0f, ui::ink, 1.7f);
 
-    // recessed green panels
-    for (bool left : { true, false })
+    // Warm heat: full = top of the sweet spot, red beyond
     {
-        const Path p = panelPath (left);
-        // lower rim highlight / upper rim shade
-        ColourGradient rim (Colour (0xff2a2c30), 0, panY0, ui::rimLight, 0, panY1, false);
-        g.setGradientFill (rim);
-        g.fillPath (p, AffineTransform::translation (0, 1.5f));
-        ColourGradient pg (ui::panelTop, 0, panY0, ui::panelBot, 0, panY1, false);
-        pg.addColour (0.5, ui::panelMid);
-        g.setGradientFill (pg);
-        g.fillPath (p);
-        // inner shadow
-        Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (p);
-        for (int i = 0; i < 6; ++i)
+        const auto r = heatArea.toFloat();
+        g.setColour (ui::ink.withAlpha (0.2f));
+        g.fillRoundedRectangle (r, 4.0f);
+        const float h = param ("warm") > 0.5f ? jlimit (0.0f, 1.0f, heatShown) : 0.0f;
+        if (h > 0.02f)
         {
-            g.setColour (Colours::black.withAlpha (0.10f));
-            g.strokePath (p, PathStrokeType (2.0f + 2.5f * (float) i), AffineTransform::translation (0, 3.0f));
+            g.setColour (heatShown > 1.0f ? ui::hot : Colour (0xffd2691e));
+            g.fillRoundedRectangle (r.withWidth (jmax (8.0f, r.getWidth() * h)), 4.0f);
         }
     }
 
-    // channel labels
-    const bool ms = param ("ms") > 0.5f;
-    g.setFont (ui::font (10.0f, 2, 0.3f));
-    ui::engraved (g, ms ? "MID" : "LEFT", { 330, 22, 100, 18 }, Justification::centred, ui::engrave, 0.5f);
-    ui::engraved (g, ms ? "SIDE" : "RIGHT", { (float) baseW - 430, 22, 100, 18 }, Justification::centred, ui::engrave, 0.5f);
-    if (param ("link") > 0.5f)
+    if (param ("tips") > 0.5f)
     {
-        g.setFont (ui::font (8.5f, 1, 0.2f));
-        ui::engraved (g, String::fromUTF8 ("liés"), { (float) baseW - 430, 36, 100, 12 }, Justification::centred, ui::engraveSoft, 0.4f);
-    }
-
-    // band titles
-    g.setFont (ui::font (11.0f, 2, 0.22f));
-    g.setColour (ui::panelInk);
-    for (int c = 0; c < 2; ++c)
-        for (int b = 0; b < deq::numBands; ++b)
-            g.drawText (bandTitle[b], Rectangle<float> (bandX (c, b) - 60, 108, 120, 14), Justification::centred, false);
-
-    // silver lens capsule
-    const Path cap = capsulePath();
-    DropShadow (Colours::black.withAlpha (0.45f), 14, { 0, 5 }).drawForPath (g, cap);
-    ColourGradient cg (ui::capTop, 720, panY0, ui::capBot, 880, panY1, false);
-    cg.addColour (0.5, ui::capMid);
-    g.setGradientFill (cg);
-    g.fillPath (cap);
-    for (int x = 690; x < 910; x += 3)
-    {
-        Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (cap);
-        g.setColour (Colours::white.withAlpha (0.08f)); g.fillRect ((float) x, panY0 - 20, 1.0f, panY1 - panY0 + 40);
-    }
-    g.setColour (Colour (0xff5c5f65)); g.strokePath (cap, PathStrokeType (1.0f));
-    g.setColour (Colours::white.withAlpha (0.55f)); g.strokePath (cap, PathStrokeType (1.0f), AffineTransform::translation (0, 1.0f));
-
-    // smoked glass window with the name
-    const Rectangle<float> glass (800 - 58, panY0 + 62 - 30, 116, 60);
-    ColourGradient gl (Colour (0xff3a3d42), 800, glass.getY(), Colour (0xff121315), 800, glass.getBottom() + 20, true);
-    g.setGradientFill (gl);
-    g.fillEllipse (glass);
-    g.setColour (Colour (0xff55585e)); g.drawEllipse (glass, 2.0f);
-    g.setColour (Colours::white.withAlpha (0.06f)); g.fillEllipse (800 - 44, panY0 + 52 - 10, 88, 20);
-    g.setFont (ui::font (13.0f, 3, 0.32f));
-    g.setColour (Colour (0xfff1ede4));
-    g.drawText ("DVIANCE", Rectangle<float> (742, panY0 + 44, 120, 18), Justification::centred, false);
-    g.setFont (ui::font (7.0f, 1, 0.45f));
-    g.setColour (Colour (0xff8f9298));
-    g.drawText ("MUSICAL EQ", Rectangle<float> (742, panY0 + 64, 120, 10), Justification::centred, false);
-
-    // center captions and gain match value
-    g.setFont (ui::font (8.0f, 3, 0.2f));
-    g.setColour (ui::capSub);
-    g.drawText ("OUTPUT", Rectangle<float> (760, 158, 80, 10), Justification::centred, false);
-    if (param ("match") > 0.5f)
-    {
-        g.setFont (ui::font (10.0f, 2));
-        g.setColour (ui::amberInk);
-        g.drawText (utf (deq::gainLabel (std::round (gmShown * 10.0f) / 10.0f, true)), Rectangle<float> (740, 372, 120, 14), Justification::centred, false);
-    }
-
-    // Warm heat LED, between WARM and M/S
-    {
-        const Point<float> c (800, 286);
-        const bool on = param ("warm") > 0.5f;
-        Colour col (0xff6b6863);
-        if (on)
-        {
-            const float h = heatShown;   // 0.5 = -18 cal at the reference, 1.0 = top of the sweet spot
-            col = h < 0.7f ? Colour (0xff4fc06a).withMultipliedBrightness (0.55f + 0.45f * jlimit (0.0f, 1.0f, h / 0.7f))
-                : h < 1.0f ? Colour (0xff4fc06a).interpolatedWith (Colour (0xffe8c33a), (h - 0.7f) / 0.3f)
-                           : Colour (0xffe8c33a).interpolatedWith (ui::ledRed, jlimit (0.0f, 1.0f, (h - 1.0f) / 0.4f));
-            g.setColour (col.withAlpha (0.35f)); g.fillEllipse (c.x - 7, c.y - 7, 14, 14);
-        }
-        g.setColour (col); g.fillEllipse (c.x - 3.5f, c.y - 3.5f, 7, 7);
-        g.setColour (Colours::black.withAlpha (0.35f)); g.drawEllipse (c.x - 3.5f, c.y - 3.5f, 7, 7, 0.8f);
-        g.setFont (ui::font (6.5f, 2, 0.2f)); g.setColour (ui::capSub);
-        g.drawText ("HEAT", Rectangle<float> (780, 294, 40, 9), Justification::centred, false);
-    }
-
-    // tips line
-    const bool tips = param ("tips") > 0.5f;
-    g.setFont (ui::font (10.0f, 1, 0.04f));
-    const String t = tips ? (tipText.isNotEmpty() ? tipText : defaultTip) : String ("Mastering EQ");
-    {
-        const Rectangle<float> r (440, (float) baseH - 44, (float) baseW - 880, 40);
-        g.setColour (Colours::white.withAlpha (0.4f));
-        g.drawFittedText (t, r.translated (0, 1.0f).toNearestInt(), Justification::centred, 3, 1.0f);
-        g.setColour (Colour (0xff26282b));
-        g.drawFittedText (t, r.toNearestInt(), Justification::centred, 3, 1.0f);
+        g.setColour (ui::ink);
+        g.setFont (ui::font (12.0f, 1));
+        g.drawFittedText (tipText.isNotEmpty() ? tipText : defaultTip, tipArea, Justification::centredLeft, 5, 1.0f);
     }
 }
 
@@ -642,16 +606,15 @@ void MasteringEqView::timerCallback()
             soloBtn[c][b]->setToggleState (solo == b + 1, dontSendNotification);
     abBtn[0].setToggleState (proc.currentAB == 0, dontSendNotification);
     abBtn[1].setToggleState (proc.currentAB == 1, dontSendNotification);
-    const bool tipsOn = param ("tips") > 0.5f;
-    if ((bool) tipsBtn.getProperties()["ledOn"] != tipsOn) { tipsBtn.getProperties().set ("ledOn", tipsOn); tipsBtn.repaint(); }
-
     const bool ms = param ("ms") > 0.5f, link = param ("link") > 0.5f;
     if (link != lastLink) attachChannels();
-    if (ms != lastMs || link != lastLink) { lastMs = ms; lastLink = link; repaint (0, 0, baseW, 60); }
+    if (ms != lastMs || link != lastLink) { lastMs = ms; lastLink = link; repaint (0, 130, baseW, 32); }
 
     const float heat = proc.engine.warmHeat();
-    if (std::abs (heat - heatShown) > 0.02f) { heatShown = heat; repaint (780, 276, 40, 30); }
+    if (std::abs (heat - heatShown) > 0.02f) { heatShown = heat; repaint (heatArea); }
 
-    const float gm = proc.engine.gainMatchDb();
-    if (param ("match") > 0.5f && std::abs (gm - gmShown) > 0.05f) { gmShown = gm; repaint (720, 368, 160, 20); }
+    // gain match value, written inside its button
+    const float gm = std::round (proc.engine.gainMatchDb() * 10.0f) / 10.0f;
+    const String t = param ("match") > 0.5f ? utf (deq::gainLabel (gm, true)) : String();
+    if (t != matchBtn.extra) { matchBtn.extra = t; matchBtn.repaint(); }
 }

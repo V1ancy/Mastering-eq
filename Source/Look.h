@@ -1,5 +1,5 @@
-// Mastering EQ - visual style "ivoire & vert sapin": brushed ivory faceplate, forest-green recessed
-// panels, silver knurled knobs with engraved stepped scales, domed LED buttons, Inter typeface.
+// Mastering EQ - pale green faceplate, darker green curved panels, smooth satin grey knobs seen
+// slightly from the side, light rings and engraved symbols after the elysia museq. Outfit typeface (SIL OFL 1.1).
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -7,38 +7,31 @@
 
 namespace ui
 {
-// faceplate
-const juce::Colour faceTop (0xffe7e3d9), faceMid (0xffd9d4c8), faceBot (0xffcdc7ba);
-const juce::Colour engrave (0xff2f3135), engraveSoft (0xff5a5650), rimLight (0xffa9a398);
-// panels
-const juce::Colour panelTop (0xff285a44), panelMid (0xff204a38), panelBot (0xff163829);
-const juce::Colour panelInk (0xfff2f5ef), panelTick (0xffd4e5d8), panelSub (0xffa8c6b2), panelLed (0xffcfe1d4);
-// capsule
-const juce::Colour capTop (0xffe9eaec), capMid (0xffb9bcc1), capBot (0xff8d9096), capInk (0xff2a2c30), capSub (0xff3a3c40);
-// leds
-const juce::Colour ledWhite (0xffffffff), ledRed (0xffef4a3c), ledAmber (0xfff0a93c), ledBlue (0xff3f8ef0);
-const juce::Colour cream (0xffe9e0cc), amberInk (0xff7a4a10);
+const juce::Colour faceA (0xfff4f9e3), faceB (0xffe6f2ca), faceC (0xffd2e8c0);        // faceplate
+const juce::Colour panA (0xffa6cd7d), panB (0xff74b07c);                             // panels
+const juce::Colour lensA (0xfffbfdf2), lensB (0xffebf4d8), lensC (0xffcfe3b8);         // middle capsule
+const juce::Colour ink (0xff122d1a), name (0xff14603a), bandName (0xff0e4527), shade (0xff1f5230);
+const juce::Colour on (0xff2a5a3f), coral (0xffe0562c), solo (0xffc75000), warmHi (0xffcf6a24), warmLo (0xffb4500f), hot (0xffc22f2f);
 
 struct Fonts
 {
-    juce::Typeface::Ptr light, regular, medium, semibold;
+    juce::Typeface::Ptr regular, medium, semibold;
     static Fonts& get() { static Fonts f; return f; }
 private:
     Fonts()
     {
-        light    = juce::Typeface::createSystemTypefaceFor (BinaryData::InterLight_otf,    BinaryData::InterLight_otfSize);
-        regular  = juce::Typeface::createSystemTypefaceFor (BinaryData::InterRegular_otf,  BinaryData::InterRegular_otfSize);
-        medium   = juce::Typeface::createSystemTypefaceFor (BinaryData::InterMedium_otf,   BinaryData::InterMedium_otfSize);
-        semibold = juce::Typeface::createSystemTypefaceFor (BinaryData::InterSemiBold_otf, BinaryData::InterSemiBold_otfSize);
+        regular  = juce::Typeface::createSystemTypefaceFor (BinaryData::OutfitRegular_ttf,  BinaryData::OutfitRegular_ttfSize);
+        medium   = juce::Typeface::createSystemTypefaceFor (BinaryData::OutfitMedium_ttf,   BinaryData::OutfitMedium_ttfSize);
+        semibold = juce::Typeface::createSystemTypefaceFor (BinaryData::OutfitSemiBold_ttf, BinaryData::OutfitSemiBold_ttfSize);
     }
 };
 
-// weight: 0 light, 1 regular, 2 medium, 3 semibold
-inline juce::Font font (float height, int weight = 1, float kerning = 0.0f)
+// size: em size in pixels. weight: 1 regular, 2 medium, 3 semibold
+inline juce::Font font (float size, int weight = 1, float kerning = 0.0f)
 {
     auto& f = Fonts::get();
-    auto t = weight == 0 ? f.light : weight == 1 ? f.regular : weight == 2 ? f.medium : f.semibold;
-    return juce::Font (juce::FontOptions (t).withHeight (height).withKerningFactor (kerning));
+    auto t = weight <= 1 ? f.regular : weight == 2 ? f.medium : f.semibold;
+    return juce::Font (juce::FontOptions (t).withPointHeight (size).withKerningFactor (kerning));
 }
 
 inline juce::Point<float> polar (juce::Point<float> c, float r, float angle)   // angle 0 = 12 o'clock, clockwise
@@ -46,87 +39,106 @@ inline juce::Point<float> polar (juce::Point<float> c, float r, float angle)   /
     return { c.x + r * std::sin (angle), c.y - r * std::cos (angle) };
 }
 
-// engraved text: dark letters with a light lower lip
-inline void engraved (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, juce::Justification j,
-                      juce::Colour ink = engrave, float alphaLip = 0.45f)
+inline juce::Rectangle<float> disc (juce::Point<float> c, float r) { return { c.x - r, c.y - r, 2 * r, 2 * r }; }
+
+inline void glow (juce::Graphics& g, juce::Point<float> c, float r0, float r1, juce::Colour col)
 {
-    g.setColour (juce::Colours::white.withAlpha (alphaLip));
-    g.drawText (t, r.translated (0, 1.0f), j, false);
-    g.setColour (ink);
-    g.drawText (t, r, j, false);
+    juce::ColourGradient gr (col, c.x, c.y, col.withAlpha (0.0f), c.x, c.y + r1, true);
+    gr.addColour (r0 / r1, col);
+    g.setGradientFill (gr);
+    g.fillEllipse (disc (c, r1));
 }
 
-// silver knob with knurled skirt, bevel, domed cap, highlight and soft drop shadow
-inline void drawSilverKnob (juce::Graphics& g, juce::Point<float> c, float R, float angle, juce::Colour shadowCol)
+// Smooth cylinder seen slightly from the side: the base sits at c, the dished front face a little lower left.
+inline void drawKnob (juce::Graphics& g, juce::Point<float> c, float R, float angle, bool hover)
 {
     using namespace juce;
-    // soft shadow
-    for (int i = 6; i >= 1; --i)
+    const float d = R * 0.17f, F = R * 0.93f;
+    const Point<float> f (c.x - d * 0.45f, c.y + d * 0.62f);
+
+    glow (g, { c.x + R * 0.16f, c.y + R * 0.34f }, R * 0.62f, R * 1.24f, Colour (0xff1e4628).withAlpha (0.36f));   // shadow
+
+    const int n = jmax (8, roundToInt (d * 2.4f));                                                                 // side
+    for (int k = n; k >= 1; --k)
     {
-        const float s = (float) i;
-        g.setColour (shadowCol.withAlpha (0.10f));
-        g.fillEllipse (c.x - R - s * 0.6f + 2, c.y - R - s * 0.4f + 6, 2 * R + s * 1.2f, 2 * R + s * 0.8f);
+        const float t = (float) k / (float) n;
+        g.setColour (Colour (0xffa9b0ae).interpolatedWith (Colour (0xff8a9391), t));
+        g.fillEllipse (disc ({ f.x + d * 0.9f * t, f.y - d * 1.2f * t }, F));
     }
-    // skirt
-    ColourGradient skirt (Colour (0xfff7f8f9), c.x - R * 0.35f, c.y - R, Colour (0xff4c4f55), c.x + R * 0.35f, c.y + R, false);
-    skirt.addColour (0.45, Colour (0xffb7bbc1));
-    skirt.addColour (0.75, Colour (0xff7a7e85));
-    g.setGradientFill (skirt);
-    g.fillEllipse (c.x - R, c.y - R, 2 * R, 2 * R);
-    g.setColour (Colour (0xff33363b));
-    g.drawEllipse (c.x - R, c.y - R, 2 * R, 2 * R, 1.0f);
-    // knurling
-    g.setColour (Colours::black.withAlpha (0.22f));
-    for (int d = 0; d < 360; d += 8)
+
+    ColourGradient rim (Colour (0xfff6f7f6), f.x - F * 0.64f, f.y - F * 0.77f, Colour (0xffbcc3c1), f.x + F * 0.64f, f.y + F * 0.77f, false);
+    rim.addColour (0.6, Colour (0xffd3d8d6));
+    g.setGradientFill (rim);
+    g.fillEllipse (disc (f, F));
+    g.setColour (Colours::white.withAlpha (0.75f));
+    g.drawEllipse (disc (f, F).reduced (0.4f), 0.8f);
+
+    const float D = F * 0.76f;                                                                                     // dish
+    g.setColour (Colours::white.withAlpha (0.75f));
+    g.fillEllipse (disc ({ f.x, f.y + 1.0f }, D));
+    ColourGradient dish (Colour (hover ? 0xffe2e6e4 : 0xffd9dddb), f.x - D * 0.5f, f.y - D * 0.87f, Colour (0xfff2f4f3), f.x + D * 0.4f, f.y + D * 0.6f, false);
+    g.setGradientFill (dish);
+    g.fillEllipse (disc (f, D));
     {
-        const float a = degreesToRadians ((float) d);
-        g.drawLine (Line<float> (polar (c, R - 0.5f, a), polar (c, R - 4.5f, a)), 1.0f);
+        g.setGradientFill (ColourGradient (Colour (0xff3c5046).withAlpha (0.38f), 0, f.y - D, Colour (0xff3c5046).withAlpha (0.0f), 0, f.y + D * 0.35f, false));
+        g.drawEllipse (disc (f, D).reduced (0.6f), 1.3f);
     }
-    // bevel + cap
-    const float rc = R * 0.68f;
-    ColourGradient bevel (Colour (0xff5e6168), c.x, c.y - rc - 2, Colour (0xfff2f3f5), c.x, c.y + rc + 2, false);
-    g.setGradientFill (bevel);
-    g.fillEllipse (c.x - rc - 2, c.y - 1 - rc - 2, 2 * (rc + 2), 2 * (rc + 2));
-    ColourGradient cap (Colour (0xffffffff), c.x - rc * 0.16f, c.y - 1.5f - rc * 0.32f, Colour (0xff9ea2a8), c.x + rc * 0.7f, c.y + rc * 0.8f, true);
-    cap.addColour (0.55, Colour (0xffd9dce0));
-    g.setGradientFill (cap);
-    g.fillEllipse (c.x - rc, c.y - 1.5f - rc, 2 * rc, 2 * rc);
-    // specular highlight
-    g.setColour (Colours::white.withAlpha (0.55f));
-    g.fillEllipse (c.x - rc * 0.25f - rc * 0.5f, c.y - rc * 0.45f - rc * 0.28f - 1.5f, rc, rc * 0.56f);
-    // pointer
-    g.setColour (Colour (0xff1c1e22));
-    const Point<float> cc (c.x, c.y - 1.5f);
-    g.drawLine (Line<float> (polar (cc, R * 0.22f, angle), polar (cc, R - 2.0f, angle)), 2.6f);
+    Path notch;                                                                                                    // notch
+    notch.addRoundedRectangle (f.x - 1.6f, f.y - F + 1.0f, 3.2f, F * 0.36f, 1.6f);
+    g.setColour (Colour (0xff23382d));
+    g.fillPath (notch, AffineTransform::rotation (angle, f.x, f.y));
 }
 
-// domed LED push button (ring lights up when on)
-inline void drawLedButton (juce::Graphics& g, juce::Point<float> c, float r, bool on, juce::Colour led, bool hover)
+// raised light pill, or pressed coloured one
+inline void drawPill (juce::Graphics& g, juce::Rectangle<float> r, bool isOn, bool hover, juce::Colour top = on, juce::Colour bottom = on)
 {
     using namespace juce;
-    // drop shadow
-    g.setColour (Colours::black.withAlpha (0.35f));
-    g.fillEllipse (c.x - r, c.y - r + 3, 2 * r, 2 * r);
-    if (on)
+    r = r.reduced (1.0f, 1.0f).withTrimmedBottom (1.5f);
+    const float k = r.getHeight() * 0.5f;
+    if (! isOn || top != bottom)
     {
-        for (int i = 3; i >= 1; --i)
-        {
-            g.setColour (led.withAlpha (0.12f));
-            const float e = r + 2.0f * i;
-            g.fillEllipse (c.x - e, c.y - e, 2 * e, 2 * e);
-        }
+        g.setColour (ink.withAlpha (0.10f)); g.fillRoundedRectangle (r.translated (0, 2.0f), k);
+        g.setColour (ink.withAlpha (0.18f)); g.fillRoundedRectangle (r.translated (0, 1.0f), k);
     }
-    // ring
-    g.setColour (on ? led : Colour (0xff2b2d31));
-    g.fillEllipse (c.x - r, c.y - r, 2 * r, 2 * r);
-    // dome
-    const float d = r - 2.0f;
-    ColourGradient dome (Colour (hover ? 0xff8a8d93 : 0xff7a7d83), c.x - d * 0.25f, c.y - d * 0.45f,
-                         Colour (0xff111214), c.x + d * 0.6f, c.y + d * 0.9f, true);
-    dome.addColour (0.35, Colour (0xff3a3c40));
-    g.setGradientFill (dome);
-    g.fillEllipse (c.x - d, c.y - d, 2 * d, 2 * d);
-    g.setColour (Colours::white.withAlpha (0.18f));
-    g.fillEllipse (c.x - d * 0.55f, c.y - d * 0.75f, d * 0.9f, d * 0.5f);
+    if (isOn)
+    {
+        g.setGradientFill (ColourGradient (hover ? top.brighter (0.12f) : top, 0, r.getY(), bottom, 0, r.getBottom(), false));
+        g.fillRoundedRectangle (r, k);
+        return;
+    }
+    g.setGradientFill (ColourGradient (Colours::white, 0, r.getY(), Colour (hover ? 0xfff6faec : 0xffe7f1d3), 0, r.getBottom(), false));
+    g.fillRoundedRectangle (r, k);
+}
+
+// ---- symbols, drawn on a 24 x 24 grid
+inline juce::Path svg (const char* d) { return juce::Drawable::parseSVGPath (d); }
+
+inline juce::Path knobSymbol (const char* inside)   // museq idea: a small knob with its scale, and what the button does inside
+{
+    juce::Path p = svg (inside);
+    p.addEllipse (5.6f, 5.6f, 12.8f, 12.8f);
+    for (int a = -135; a <= 135; a += 45)
+    {
+        const float r = juce::degreesToRadians ((float) a);
+        p.startNewSubPath (polar ({ 12, 12 }, 9.0f, r));
+        p.lineTo (polar ({ 12, 12 }, 10.8f, r));
+    }
+    return p;
+}
+inline juce::Path symCut()    { return knobSymbol ("M9.2 12L14.8 12"); }
+inline juce::Path symNarrow() { return knobSymbol ("M8.6 14.4C11.2 14.4 10.9 8.9 12 8.9C13.1 8.9 12.8 14.4 15.4 14.4"); }
+inline juce::Path symLowCut() { return knobSymbol ("M8.6 14.6C11.2 14.4 10.8 10 15.2 9.7"); }
+inline juce::Path symHighCut(){ return knobSymbol ("M8.8 9.7C13.2 10 12.8 14.4 15.4 14.6"); }
+inline juce::Path symSolo()   { return svg ("M5 15L5 13A7 6.8 0 0 1 19 13L19 15M5 14L7.6 14L7.6 18.4L5 18.4ZM16.4 14L19 14L19 18.4L16.4 18.4Z"); }
+inline juce::Path symLink()   { return svg ("M10.5 8.5L8 8.5A3.5 3.5 0 0 0 8 15.5L10.5 15.5M13.5 8.5L16 8.5A3.5 3.5 0 0 1 16 15.5L13.5 15.5M9 12L15 12"); }
+inline juce::Path symMatch()  { return svg ("M5 18L5 7M19 18L19 7M9.5 10.5L14.5 10.5M9.5 14.5L14.5 14.5"); }
+inline juce::Path symPhase()  { auto p = svg ("M12 4.5L12 19.5"); p.addEllipse (7.0f, 7.6f, 10.0f, 8.8f); return p; }
+
+inline void drawSymbol (juce::Graphics& g, const juce::Path& p, juce::Point<float> c, float size, juce::Colour col, float thickness = 1.5f)
+{
+    const float k = size / 24.0f;
+    g.setColour (col);
+    g.strokePath (p, juce::PathStrokeType (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                  juce::AffineTransform::scale (k).translated (c.x - 12 * k, c.y - 12 * k));
 }
 } // namespace ui

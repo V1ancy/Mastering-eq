@@ -13,7 +13,11 @@ int main (int argc, char** argv)
     p->prepareToPlay (48000, 512);
     auto* dp = static_cast<MasteringEqProcessor*> (p.get());
     dp->applyPreset (argc > 2 ? juce::String (argv[2]).getIntValue() : 3);
-    if (argc > 3) { dp->apvts.getParameter ("warm")->setValueNotifyingHost (1.0f); dp->apvts.getParameter ("match")->setValueNotifyingHost (1.0f); dp->apvts.getParameter ("solo")->setValueNotifyingHost (dp->apvts.getParameter ("solo")->convertTo0to1 (3)); }
+    for (int i = 3; i < argc; ++i)   // id=value: set one parameter
+        if (juce::String kv (argv[i]); kv.contains ("="))
+            if (auto* q = dp->apvts.getParameter (kv.upToFirstOccurrenceOf ("=", false, false)))
+                q->setValueNotifyingHost (q->convertTo0to1 (kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue()));
+    if (argc > 3 && ! juce::String (argv[3]).contains ("=")) { dp->apvts.getParameter ("warm")->setValueNotifyingHost (1.0f); dp->apvts.getParameter ("match")->setValueNotifyingHost (1.0f); dp->apvts.getParameter ("solo")->setValueNotifyingHost (dp->apvts.getParameter ("solo")->convertTo0to1 (3)); }
     juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer midi; juce::Random rnd (3);
     for (int blk = 0; blk < 300; ++blk) {
         for (int i = 0; i < 512; ++i) { float a = rnd.nextFloat() - 0.5f; buf.setSample (0, i, a * 0.5f); buf.setSample (1, i, a * 0.4f); }
