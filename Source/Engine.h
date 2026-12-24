@@ -810,7 +810,7 @@ struct HalfBand   // 2x up/down with two allpass chains (elliptic, ~-90 dB stopb
 // Calibration: which digital level counts as the analogue 0 dBu (like the 0 VU choice of the
 // Flavour MTC). The stage is driven by (-18 - cal) dB and given back the same amount, so the
 // level does not move, only how hard the stage works. Heat = smoothed peak of the drive,
-// 1.0 = +18 dBu equivalent, where the slew limit reaches 8 kHz.
+// 1.0 = +18 dBu equivalent, where the slew limit reaches 16 kHz.
 inline const double* warmCalTable() { static const double t[5] = { -12, -15, -18, -21, -24 }; return t; }
 constexpr int numWarmCal = 5, warmCalDefault = 2;
 
@@ -825,10 +825,10 @@ struct Warm
     void prepare (double fs)
     {
         // calibration: -18 dBFS = 0 dBu. At 0 dBFS (+18 dBu) the slew limit is reached around
-        // 8 kHz (lighter than the 6 kHz of the reference unit: the tube stage now brings the
+        // 16 kHz (much lighter than the 6 kHz of the reference unit: the tube stage brings the
         // colour, the slew limiter only rounds off what it adds).
         const double fsOs = 4 * fs;
-        slewMax = 2 * pi * 8000.0 / fsOs;          // max step per oversampled sample for a full-scale sine
+        slewMax = 2 * pi * 16000.0 / fsOs;          // max step per oversampled sample for a full-scale sine
         dcR = std::exp (-2 * pi * 1.0 / fs);       // well below the sub: -0.01 dB at 20 Hz
         driveSm = std::exp (-1.0 / (0.01 * fs));
         heatDecay = std::exp (-1.0 / (0.3 * fs));
@@ -899,7 +899,7 @@ struct Warm
 // round off and thicken. Levels follow the Warm calibration (0 dBu = drive 1).
 struct Inductor
 {
-    static constexpr double refHz = 100, satS = 3.0, bias = 0.02;
+    static constexpr double refHz = 100, satS = 7.0, bias = 0.02;
     double phi = 0, phiS = 0, r = 0.999, K = 0.01;
     void prepare (double fs) { K = 2 * pi * refHz / fs; r = std::exp (-2 * pi * 5.0 / fs); reset(); }
     void reset() { phi = phiS = 0; }

@@ -300,6 +300,8 @@ int main()
             }
         auto low = thd (0.125, 1000, 48000), hiLevel = thd (1.0, 5000, 48000);
         CHECK (low.first < 0.15, "warm low-level THD %.4f", low.first);   // tube stage: about 0.1 % at 0 dBu
+        const auto air = thd (1.0, 10000, 48000);
+        CHECK (std::abs (air.second) < 0.25, "warm dulls the top: %.2f dB at 10 kHz, 0 dBFS", air.second);
         CHECK (hiLevel.first > low.first * 5, "warm THD should rise with level/frequency");
         CHECK (std::abs (low.second) < 0.3, "warm passband gain %.2f", low.second);
     }
@@ -329,6 +331,7 @@ int main()
             }
         auto small = indThd (0.02, 100, 48000), hotLow = indThd (0.5, 40, 48000), hotMid = indThd (0.5, 400, 48000);
         CHECK (small.first < 0.01 && std::abs (small.second) < 0.01, "inductor not transparent at low level (%.4f %%, %.3f dB)", small.first, small.second);
+        CHECK (hotLow.first < 0.6, "inductor too strong on a hot sub boost (%.2f %%)", hotLow.first);
         CHECK (hotLow.first > 4 * hotMid.first, "inductor should saturate lows more than mids (%.3f vs %.3f)", hotLow.first, hotMid.first);
 
         auto over = [] (Kind k, double f0, double g, double Q)

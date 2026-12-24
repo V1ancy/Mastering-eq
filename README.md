@@ -8,7 +8,7 @@ Topologie : les bandes en boost sont additionnées en parallèle (comme les pass
 deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut et les filtres passent en série,
 en miroir exact du boost.
 Warm (interrupteur) : caractère d'EQ passif façon Manley Massive Passive. Étage de sortie suréchantillonné x4 :
-lampe (surtout H2, environ 0,07 % à +4 dBu, grande réserve, légère mémoire après un passage fort) suivie d'une limitation de slew légère (atteinte vers 8 kHz à +18 dBu).
+lampe (surtout H2, environ 0,07 % à +4 dBu, grande réserve, légère mémoire après un passage fort) suivie d'une limitation de slew légère (atteinte vers 16 kHz à +18 dBu).
 Saturation d'inductance sur les boosts des bandes Low et Bottom (flux intégré, courbe sinus avec biais de magnétisation,
 d'après Airwindows Coils/Coils2, licence MIT) : propre sur les petits boosts, du poids sur les gros boosts de grave.
 Les shelves Low et High gagnent une légère bosse au-dessus du coude (environ 0,25 dB à 6 dB de boost), miroir exact en Cut.
