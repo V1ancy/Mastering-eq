@@ -110,7 +110,7 @@ void MasteringEqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     installMixedPhaseIR (designMixedPhaseIR (h, sampleRate), h);
     const bool mixed = apvts.getRawParameterValue ("submix")->load() > 0.5f;
     mixedOn.store (mixed); latencyIsMixed.store (mixed);
-    setLatencySamples (mixed ? deq::mixedPhaseLength (sampleRate) / 2 : 0);
+    setLatencySamples (deq::Engine::latency() + (mixed ? deq::mixedPhaseLength (sampleRate) / 2 : 0));
     wasMixed = mixed;
     dryLen = deq::mixedPhaseLength (sampleRate) / 2;
     dryRing.setSize (2, dryLen); dryRing.clear(); dryPos = 0;
@@ -161,7 +161,7 @@ void MasteringEqProcessor::handleAsyncUpdate()
     if (mixed != latencyIsMixed.load())
     {
         latencyIsMixed.store (mixed);
-        setLatencySamples (mixed ? deq::mixedPhaseLength (sr) / 2 : 0);
+        setLatencySamples (deq::Engine::latency() + (mixed ? deq::mixedPhaseLength (sr) / 2 : 0));
     }
 }
 

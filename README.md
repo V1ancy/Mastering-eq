@@ -8,7 +8,8 @@ Topologie : les bandes en boost sont additionnées en parallèle (comme les pass
 deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut et les filtres passent en série,
 en miroir exact du boost.
 Warm (interrupteur) : caractère d'EQ passif façon Manley Massive Passive. Étage de sortie suréchantillonné x4 :
-lampe (surtout H2, environ 0,07 % à +4 dBu, grande réserve, légère mémoire après un passage fort) suivie d'une limitation de slew.
+noyau et lampe (H3 devant H2 comme sur les enregistrements de la vraie machine, environ 0,075 % à +4 dBu, couleur qui tient dans les
+passages calmes, grande réserve, légère mémoire après un passage fort) suivie d'une limitation de slew.
 CAL dose les deux : à -18, slew très léger (17 kHz à 0 dBFS) ; à -24, slew calé sur le mode Warm du museq (courbes du manuel
 Elysia p. 13 : limite 8,5 kHz à +18 dBu, légère pente fixe, -3 dB à 21 kHz). Sous -18, lampe et inductance ne montent que de moitié en dB.
 Saturation d'inductance sur les boosts des bandes Low et Bottom (flux intégré, courbe sinus avec biais de magnétisation,
@@ -17,7 +18,8 @@ Les shelves Low et High gagnent une légère bosse au-dessus du coude (environ 0
 Tolérances de composants entre gauche et droite (fixes, 1 à 2 % en fréquence et 0,1 dB au plus) sur Middle, Top et High ;
 Low et Bottom restent identiques pour garder le grave centré.
 Le tout reste calibré par CAL (0 dBu) avec la barre de chauffe.
-Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Link, bypass par bande, solo, A/B.
+Suréchantillonnage à phase linéaire : l'aigu garde son calage dans le temps. Latence fixe de 76 échantillons (1,7 ms à 44,1 kHz), Warm allumé ou non,
+compensée par l'hôte. Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Link, bypass par bande, solo, A/B.
 
 Les filtres sont calculés par appariement de magnitude sur les prototypes analogiques : les courbes gardent leur forme
 jusqu'à Nyquist, sans écrasement dans l'aigu (shelf jusqu'à 35 kHz). Près de Nyquist, une bande utilise deux sections

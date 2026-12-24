@@ -84,12 +84,13 @@ int main()
         for (int i = 0; i < 4096; ++i) { L[i] = (float) std::sin (i * 0.01) * 0.5f; R[i] = (float) std::cos (i * 0.013) * 0.4f; }
         L0 = L; R0 = R;
         e.process (L.data(), R.data(), 4096);
-        bool same = true; for (int i = 0; i < 4096; ++i) same &= (L[i] == L0[i] && R[i] == R0[i]);
+        const int D = Engine::latency();
+        bool same = true; for (int i = D; i < 4096; ++i) same &= (L[i] == L0[i - D] && R[i] == R0[i - D]);
         CHECK (same, "neutral not bit transparent");
         p.ms = true; e.setParams (p);
         { auto wl = L0, wr = R0; e.process (wl.data(), wr.data(), 4096); }   // let the 5 ms M/S switch fade pass
         L = L0; R = R0; e.process (L.data(), R.data(), 4096);
-        same = true; for (int i = 0; i < 4096; ++i) same &= (std::abs (L[i] - L0[i]) < 1e-6f && std::abs (R[i] - R0[i]) < 1e-6f);
+        same = true; for (int i = D; i < 4096; ++i) same &= (std::abs (L[i] - L0[i - D]) < 1e-6f && std::abs (R[i] - R0[i - D]) < 1e-6f);
         CHECK (same, "neutral M/S not transparent");
     }
 
@@ -393,7 +394,7 @@ int main()
         auto a2 = l, b2 = r;
         runBlocks (e2, a2, b2, [] (int) {}, dl.data(), dr.data());
         bool dryOk = true;
-        for (int i = 0; i < n; ++i) if (a2[i] != 0.25f || b2[i] != -0.25f) { dryOk = false; break; }
+        for (int i = Engine::latency(); i < n; ++i) if (a2[i] != 0.25f || b2[i] != -0.25f) { dryOk = false; break; }
         CHECK (dryOk, "Bypass must output the dry (latency-aligned) input");
 
         Engine e3; e3.prepare (fs); e3.waitForTable();
@@ -475,7 +476,7 @@ int main()
         }
     }
 
-    // Warm tube: figures of the hardware at +4 dBu, headroom, 2nd harmonic in front, memory
+    // Warm tube: figures of the hardware at +4 dBu, headroom, 3rd harmonic in front, colour in quiet passages, memory
     {
         const double fs = 48000; const int N = 1 << 15;
         auto harm = [&] (double dbu, int k, int h, int loudBefore = 0)
@@ -494,14 +495,32 @@ int main()
         const double nominal = std::hypot (harm (4, 683, 2), harm (4, 683, 3)), hot = std::hypot (harm (18, 683, 2), harm (18, 683, 3));
         CHECK (nominal > 0.0005 && nominal < 0.0008, "tube at +4 dBu: %.3f %%", 100 * nominal);
         CHECK (hot < 0.006, "tube at +18 dBu: %.3f %%", 100 * hot);
-        for (double lv : { 0.0, 4.0, 12.0, 18.0 }) CHECK (harm (lv, 683, 2) > harm (lv, 683, 3), "2nd harmonic should lead at %+.0f dBu", lv);
+        for (double lv : { 0.0, 4.0, 12.0, 18.0 }) CHECK (harm (lv, 683, 3) > harm (lv, 683, 2), "3rd harmonic should lead at %+.0f dBu, as on the recordings of the hardware", lv);
         CHECK (harm (18, 27, 3) < 1.3 * harm (18, 683, 3), "the memory must not distort the sub");
+        CHECK (harm (-18, 683, 3) > 0.3 * harm (4, 683, 3), "the colour should hold in quiet passages (%.4f %%)", 100 * harm (-18, 683, 3));
         const double cold = harm (0, 683, 2), after = harm (0, 683, 2, 96000), lvCold = harm (0, 683, 1), lvAfter = harm (0, 683, 1, 96000);
         std::printf ("tube memory, 0 dBu right after 2 s at full scale: H2 x%.2f, level %+.3f dB\n", after / cold, 20 * std::log10 (lvAfter / lvCold));
         CHECK (after > 1.03 * cold && after < 1.4 * cold, "memory on H2 x%.2f", after / cold);
         CHECK (lvAfter < lvCold && lvAfter > 0.99 * lvCold, "memory on level");
     }
 
+    // Warm keeps the timing of every frequency: linear phase, exactly the reported latency
+    for (double fs : { 44100.0, 48000.0, 96000.0 })
+    {
+        Warm w; w.prepare (fs); const int N = 1 << 14;
+        std::vector<std::complex<double>> a ((size_t) N);
+        for (int i = 0; i < N; ++i) a[(size_t) i] = 1e9 * w.tick (i == 0 ? 1e-9 : 0.0);
+        fftInPlace (a, false);
+        double deg = 0, db = 0;
+        for (int k = 1; k < N / 2; ++k)
+        {
+            const double f = k * fs / N; if (f < 100 || f > 20000) continue;
+            const auto z = a[(size_t) k] * std::polar (1.0, 2 * pi * k * Engine::latency() / N);
+            deg = std::max (deg, std::abs (std::arg (z)) * 180 / pi); db = std::max (db, std::abs (20 * std::log10 (std::abs (z))));
+        }
+        std::printf ("warm path @ %.0f, 100 Hz - 20 kHz: phase within %.2f deg, level within %.3f dB\n", fs, deg, db);
+        CHECK (deg < 1.0 && db < 0.02, "warm path not linear phase (%.2f deg, %.3f dB)", deg, db);
+    }
     // Warm at -24 against the "Warm Frequency Response" plot of the museq manual (p. 13), 0 dBFS = +18 dBu
     for (double fs : { 48000.0, 96000.0 })
     {

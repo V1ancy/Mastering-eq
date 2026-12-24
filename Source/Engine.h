@@ -777,34 +777,63 @@ struct KWeight
 // 4x oversampled output stage: a tube make-up amplifier (asymmetric soft curve, mostly 2nd
 // harmonic, the 3rd coming in when driven, cf. the tube stage of a Massive Passive), then a soft
 // slew-rate limiter (level and frequency dependent, like a slow output amplifier) that rounds off
-// the top and the harmonics of the tube. Half-band IIR (allpass polyphase) resamplers.
-struct HalfBand   // 2x up/down with two allpass chains (elliptic, ~-90 dB stopband)
+// the top and the harmonics of the tube. Linear-phase half-band resamplers.
+// Linear-phase half-band pair (Kaiser window, about -100 dB): the Warm path keeps the timing of
+// every frequency, so it lines up with the clean path to the sample. The IIR version it replaces
+// turned the top octave by more than 100 degrees at 44.1 kHz. Delay of an up + down round trip:
+// C samples at the low rate.
+template <int C>               // centre tap, odd; length 2 C + 1
+struct HalfBand
 {
-    static constexpr int n = 4;
-    double ca[n] = { 0.03583278843106211, 0.2720401433964576, 0.5720571972357003, 0.827124761997324 };
-    double cb[n] = { 0.1340901419430669, 0.4243248712718685, 0.7062921421386394, 0.9415030941737551 };
-    double xa[n] {}, ya[n] {}, xb[n] {}, yb[n] {};
-    double prevB = 0;
+    static constexpr int K = (C - 1) / 2, T = C + 1;      // T taps in the busy phase, the other phase is a pure delay
+    double taps[T] {};
+    double up[2 * T] {}, even[2 * T] {}, odd[2 * T] {};
+    int pos = 0, posD = 0;
 
-    static inline double ap (double x, double c, double& xm, double& ym)
+    HalfBand()
     {
-        const double y = c * (x - ym) + xm;
-        xm = x; ym = y;
+        auto bessel = [] (double x) { double r = 1, t = 1; for (int k = 1; k < 40; ++k) { t *= (x / (2 * k)) * (x / (2 * k)); r += t; } return r; };
+        const double beta = 10.06;
+        double sum = 0;
+        for (int j = 0; j < T; ++j)
+        {
+            const double d = 2 * j - C, r = d / (C + 1.0);
+            taps[j] = std::sin (0.5 * pi * d) / (pi * d) * bessel (beta * std::sqrt (1 - r * r)) / bessel (beta);
+            sum += taps[j];
+        }
+        for (auto& t : taps) t *= 0.5 / sum;              // exact unity gain at DC
+    }
+    static inline double conv (const double* h, const double* x)
+    {
+        double a = 0, b = 0;
+        for (int j = 0; j < T; j += 2) { a += h[j] * x[j]; b += h[j + 1] * x[j + 1]; }
+        return a + b;
+    }
+    inline void upsample (double x, double& o0, double& o1)
+    {
+        pos = pos == 0 ? T - 1 : pos - 1;
+        up[pos] = up[pos + T] = x;
+        o0 = 2 * conv (taps, up + pos);
+        o1 = up[pos + K];
+    }
+    inline double downsample (double i0, double i1)
+    {
+        posD = posD == 0 ? T - 1 : posD - 1;
+        even[posD] = even[posD + T] = i0;
+        const double y = conv (taps, even + posD) + 0.5 * odd[(posD + 1) + K];   // odd phase: not written yet for this step
+        odd[posD] = odd[posD + T] = i1;
         return y;
     }
-    inline double chainA (double x) { for (int i = 0; i < n; ++i) x = ap (x, ca[i], xa[i], ya[i]); return x; }
-    inline double chainB (double x) { for (int i = 0; i < n; ++i) x = ap (x, cb[i], xb[i], yb[i]); return x; }
+    void reset() { std::memset (up, 0, sizeof up); std::memset (even, 0, sizeof even); std::memset (odd, 0, sizeof odd); }
+};
 
-    // upsample: one input -> two outputs
-    inline void up (double x, double& o0, double& o1) { o0 = chainA (x); o1 = chainB (x); }
-    // downsample: two inputs -> one output
-    inline double down (double i0, double i1)
-    {
-        const double y = 0.5 * (chainA (i0) + prevB);
-        prevB = chainB (i1);
-        return y;
-    }
-    void reset() { std::memset (xa, 0, sizeof xa); std::memset (ya, 0, sizeof ya); std::memset (xb, 0, sizeof xb); std::memset (yb, 0, sizeof yb); prevB = 0; }
+// fixed delay, for the paths that must stay in line with Warm
+template <int N>
+struct Delay
+{
+    double d[N] {}; int p = 0;
+    inline double tick (double x) { const double y = d[p]; d[p] = x; if (++p == N) p = 0; return y; }
+    void reset() { std::memset (d, 0, sizeof d); }
 };
 
 // Calibration: which digital level counts as the analogue 0 dBu (like the 0 VU choice of the
@@ -822,7 +851,10 @@ constexpr int numWarmCal = 5, warmCalDefault = 2;
 
 struct Warm
 {
-    HalfBand up1, up2, dn1, dn2;
+    static constexpr int C1 = 69, C2 = 13;                 // 2x stage: flat to 20 kHz at 44.1 kHz
+    static constexpr int latency = C1 + (C2 + 1) / 2;      // 76 samples (1.7 ms at 44.1 kHz)
+    HalfBand<C1> hb1; HalfBand<C2> hb2;
+    double hold = 0;                                       // half a sample, to make the total an integer
     double y = 0, slewMax = 0.1, dcX = 0, dcY = 0, dcR = 0.9999;
     double drive = 1, driveT = 1;            // tube and inductor
     double slewDrive = 1, slewDriveT = 1;    // slew limiter
@@ -852,23 +884,35 @@ struct Warm
         dcR = std::exp (-2 * pi * 1.0 / fs);       // well below the sub: -0.01 dB at 20 Hz
         driveSm = std::exp (-1.0 / (0.01 * fs));
         heatDecay = std::exp (-1.0 / (0.3 * fs));
+        peakUp = 1 - std::exp (-1.0 / (0.0002 * fs));
+        peakDown = std::exp (-1.0 / (0.3 * fs));
         envUp = 1 - std::exp (-1.0 / (0.08 * fs));
         envDown = 1 - std::exp (-1.0 / (0.4 * fs));
         reset();
     }
-    void reset() { up1.reset(); up2.reset(); dn1.reset(); dn2.reset(); y = 0; dcX = dcY = 0; heat = 0; env1 = env = 0; h2 = tubeH2; sag = 1; }
+    void reset() { hb1.reset(); hb2.reset(); hold = 0; peak = 0; h3 = 0; invPeak2 = 0; y = 0; dcX = dcY = 0; heat = 0; env1 = env = 0; h2 = tubeH2; sag = 1; }
 
-    // Tube make-up stage, scaled on the published figures of the mastering Massive Passive (0.06 %
-    // at +4 dBu, a very large headroom above): the squared term gives the 2nd harmonic, which
-    // leads at every normal level; the tanh only rounds off far above 0 dBFS.
+    // Colour of the output stage, scaled on the published figure of the mastering Massive Passive
+    // (0.06 % at +4 dBu) and on recordings through the real unit (Sound On Sound, July 2010),
+    // where the 3rd harmonic leads the 2nd and the colour stays present in quiet passages:
+    //  - core: 3rd harmonic like the hysteresis of a transformer, whose loop shrinks with the
+    //    signal: its share falls slowly with the level (power 0.4) instead of vanishing. Written as
+    //    x + h3 (3 x - 4 x^3 / peak^2): on a sine it adds the 3rd harmonic and nothing else, no
+    //    level change. Same at every frequency, so the sub is not singled out;
+    //  - tube: a little 2nd harmonic (squared term), and a tanh that only rounds off far above 0 dBFS.
     // Memory: the bias and the supply follow the signal power over a fraction of a second. After
     // a loud passage the stage stays a little richer in 2nd harmonic and a few hundredths of a dB
     // lower, then recovers. The follower is slow (two poles) so it never ripples on a sub note.
     // Tube and memory act the same at every frequency: no transformer-style bass saturation.
-    static constexpr double tubeH2 = 0.0066, tubeG = 0.11, memH2 = 0.5, memSag = 0.012;
+    static constexpr double tubeH2 = 0.0035, tubeG = 0.11, memH2 = 0.5, memSag = 0.012, coreH3 = 0.0012;
+    double peak = 0, peakUp = 0.2, peakDown = 0.9999, h3 = 0, invPeak2 = 0;
     double env1 = 0, env = 0, envUp = 0.001, envDown = 0.001, h2 = tubeH2, sag = 1;
     inline void follow (double x)
     {
+        const double ax = std::abs (x);
+        peak = ax > peak ? peak + (ax - peak) * peakUp : peak * peakDown;
+        if (peak > 1e-6) { h3 = coreH3 * std::exp (0.4 * std::log (peak)); invPeak2 = 1 / (peak * peak); }
+        else h3 = 0;
         const double e = x * x;
         env1 += (e - env1) * envUp;
         env += (env1 - env) * (env1 > env ? envUp : envDown);
@@ -878,6 +922,10 @@ struct Warm
     }
     inline double tube (double v) const
     {
+        // the peak follower runs ahead of the oversampled signal, so v / peak stays within about 1;
+        // the clamp only matters right after a sudden drop in level
+        const double r2 = std::min (1.0, v * v * invPeak2);
+        v += h3 * v * (3 - 4 * r2);
         const double u = sag * (v + h2 * v * v);
         return std::tanh (tubeG * u) / tubeG;
     }
@@ -901,13 +949,15 @@ struct Warm
         roll = rollT + (roll - rollT) * driveSm;
         heat = std::max (std::abs (x) * drive, heat * heatDecay);
         follow (x * drive);
-        up1.up (x, a, b);
-        up2.up (a, s[0], s[1]);
-        up2.up (b, s[2], s[3]);
+        hb1.upsample (x, a, b);
+        hb2.upsample (a, s[0], s[1]);
+        hb2.upsample (b, s[2], s[3]);
         for (auto& v : s) v = shape (v, slewMax / slewDrive);
-        const double o0 = dn2.down (s[0], s[1]);
-        const double o1 = dn2.down (s[2], s[3]);
-        double out = dn1.down (o0, o1);
+        // hb2 runs twice per sample: up and down must see their steps in the same order
+        const double o0 = hb2.downsample (s[0], s[1]);
+        const double o1 = hb2.downsample (s[2], s[3]);
+        double out = hb1.downsample (hold, o0);
+        hold = o1;
         // remove the DC created by the asymmetric tube curve
         const double hp = out - dcX + dcR * dcY;
         dcX = out; dcY = hp;
@@ -1048,6 +1098,8 @@ public:
             lpfCo[li] = (li > 0 && lpfTable()[li] < 0.46 * fs) ? lpfPair (lpfTable()[li], fs) : Pair {};
             if (! usable (lpfCo[li])) lpfCo[li] = Pair {};
         }
+        for (auto& d : byD) d.reset();
+        for (auto& d : eqD) d.reset();
         for (auto& k : kIn) k.prepare (fs);
         for (auto& k : kOut) k.prepare (fs);
         warmStep = bypassStep = 1.0 / (0.02 * fs);
@@ -1070,7 +1122,8 @@ public:
         p = np; apply (p);
     }
     void waitForTable() { if (tables) tables->wait(); }
-    int latency() const { return 0; }   // the IIR oversampler adds only phase shift, no fixed delay
+    // constant, Warm on or off: switching it never moves the timing, and both paths line up exactly
+    static constexpr int latency() { return Warm::latency; }
     float gainMatchDb() const { return (float) (20 * std::log10 (gmGain)); }
     // Warm heat, 1.0 = top of the sweet spot (+18 dBu equivalent); 0 when Warm is off
     float warmHeat() const { return p.warm ? (float) std::max (warm[0].heat, warm[1].heat) : 0.0f; }
@@ -1113,11 +1166,12 @@ public:
         for (int i = 0; i < n; ++i)
         {
             const double inL = L[i], inR = stereo ? R[i] : 0.0;
-            const double byL = dryL ? dryL[i] : inL, byR = (stereo && dryR) ? dryR[i] : inR;
+            const double byL = byD[0].tick (dryL ? (double) dryL[i] : inL), byR = byD[1].tick ((stereo && dryR) ? (double) dryR[i] : inR);
             double a = inL, b = inR;
 
             if (p.bypass && ! bypassFading())
             {
+                eqD[0].tick (inL); eqD[1].tick (inR);
                 L[i] = (Sample) byL; if (stereo) R[i] = (Sample) byR;
                 meter (byL, byR, byL, byR);
                 continue;
@@ -1185,12 +1239,15 @@ public:
             if (useMs && stereo) { oL = wa + wb; oR = wa - wb; }
 
             // Warm comes in and goes out over 20 ms, no click
-            warmMix = std::clamp (warmMix + (p.warm ? warmStep : -warmStep), 0.0, 1.0);
-            if (warmMix > 0)
+            if (p.warm && warmPrime > 0) --warmPrime;              // let its delay lines fill first
+            else warmMix = std::clamp (warmMix + (p.warm ? warmStep : -warmStep), 0.0, 1.0);
+            const double preL = oL, preR = oR;
+            oL = eqD[0].tick (oL); oR = eqD[1].tick (oR);
+            if (warmMix > 0 || p.warm)
             {
                 const double m = warmMix * warmMix * (3 - 2 * warmMix);
-                oL += (warm[0].tick (oL) - oL) * m;
-                if (stereo) oR += (warm[1].tick (oR) - oR) * m;
+                oL += (warm[0].tick (preL) - oL) * m;
+                if (stereo) oR += (warm[1].tick (preR) - oR) * m;
             }
 
             // gain match: compares the loudness (BS.1770 K weighting, 2.5 s) before and after the
@@ -1248,6 +1305,7 @@ private:
         for (auto& c : hpfB) for (auto& b : c) b.reset();
         for (auto& c : lpfB) for (auto& b : c) b.reset();
         for (auto& w : warm) w.reset();
+        for (auto& d : eqD) d.reset();
         for (auto& c : ind) for (auto& d : c) d.reset();
         for (auto& s : soloF) s.reset();
         for (auto& k : kIn) k.reset();
@@ -1272,12 +1330,14 @@ private:
         if (first) { useMs = q.ms; msPending = false; msFade = 1; }
         else if (q.ms != useMs) msPending = true;          // switched in process(), under a short fade
         else if (msPending) msPending = false;             // toggled back before the fade ended
-        if (first) warmMix = q.warm ? 1.0 : 0.0;
-        else if (q.warm && warmMix <= 0)            // Warm comes on: start from a clean state
+        if (first) { warmMix = q.warm ? 1.0 : 0.0; warmPrime = 0; }
+        else if (q.warm && ! warmWas && warmMix <= 0)            // Warm comes on: start from a clean state
         {
             for (auto& w : warm) w.reset();
             for (auto& c : ind) for (auto& d : c) d.reset();
+            warmPrime = 2 * Warm::latency;
         }
+        warmWas = q.warm;
         {
             const Pair& co = lpfCo[std::clamp (q.lpf, 0, numLpf - 1)];
             for (auto& c : lpfB) put (c[0], co, ! co.isIdentity());
@@ -1392,10 +1452,13 @@ private:
     Band soloF[2];
     KWeight kIn[2], kOut[2];
     Warm warm[2];
+    Delay<Warm::latency> byD[2], eqD[2];
     Inductor ind[2][2];            // [channel][Low/Bottom]
     bool useMs = false, first = true, msPending = false;
     double msFade = 1, msStep = 0.004;
     double gmIn = 1e-6, gmOut = 1e-6, gmGain = 1, gmCoef = 0.9999, gmSm = 0.9999;
+    bool warmWas = false;
+    int warmPrime = 0;
     double warmMix = 0, warmStep = 0.001, bypassStep = 0.001;
     double outGain = 1, outT = 1, smCoef = 0.999, bypassMix = 0;
     double meterIn[2] {}, meterOut[2] {};
