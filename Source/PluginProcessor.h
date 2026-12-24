@@ -23,6 +23,8 @@ public:
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlock (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
+    bool supportsDoublePrecisionProcessing() const override { return true; }
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -59,6 +61,14 @@ public:
 
 private:
     void updateEngineParams();
+    template <typename Sample> void processAny (juce::AudioBuffer<Sample>&, juce::AudioBuffer<Sample>& dry);
+
+    struct Raw
+    {
+        using P = std::atomic<float>*;
+        struct B { P gain, freq, in, sw, cut; } band[2][deq::numBands] {};
+        P link {}, ms {}, warm {}, warmCal {}, match {}, bypass {}, solo {}, out {}, tilt {}, hpf {}, lpf {}, subMix {};
+    } prm;
     void handleAsyncUpdate() override;   // SUB mixed phase: IR design + latency, on the message thread
     void loadMixedPhaseIR (int hpfIndex);
 
@@ -67,7 +77,8 @@ private:
     juce::dsp::Convolution subPhase { juce::dsp::Convolution::NonUniform { 512 } };
     double sr = 48000;
     // latency-aligned copy of the input for a clean Bypass while the FIR runs
-    juce::AudioBuffer<float> dryRing, dryBlock;
+    juce::AudioBuffer<double> dryRing, dryBlockD;
+    juce::AudioBuffer<float> dryBlock, firBlock;
     int dryPos = 0, dryLen = 1;
     bool wasMixed = false;
     std::atomic<int> loadedHpf { -1 }, wantedHpf { 0 };

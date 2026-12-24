@@ -13,6 +13,14 @@ MasteringEqProcessor::MasteringEqProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
+    // direct pointers: the audio thread never builds an ID string (no allocation there)
+    auto raw = [this] (const juce::String& id) { return apvts.getRawParameterValue (id); };
+    for (int c = 0; c < 2; ++c)
+        for (int b = 0; b < deq::numBands; ++b)
+            prm.band[c][b] = { raw (ids::gain (c, b)), raw (ids::freq (c, b)), raw (ids::in (c, b)), raw (ids::sw (c, b)), raw (ids::cut (c, b)) };
+    prm.link = raw ("link"); prm.ms = raw ("ms"); prm.warm = raw ("warm"); prm.warmCal = raw ("warmcal"); prm.match = raw ("match");
+    prm.bypass = raw ("bypass"); prm.solo = raw ("solo"); prm.out = raw ("out"); prm.tilt = raw ("tilt");
+    prm.hpf = raw ("hpf"); prm.lpf = raw ("lpf"); prm.subMix = raw ("submix");
 }
 
 MasteringEqProcessor::~MasteringEqProcessor() { cancelPendingUpdate(); }
@@ -65,28 +73,28 @@ juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::create
 
 void MasteringEqProcessor::updateEngineParams()
 {
-    auto v = [this] (const juce::String& id) { return apvts.getRawParameterValue (id)->load(); };
+    auto v = [] (const std::atomic<float>* x) { return x->load (std::memory_order_relaxed); };
     deq::Params p;
     for (int c = 0; c < 2; ++c)
         for (int b = 0; b < deq::numBands; ++b)
         {
-            p.ch[c].gain[b] = (int) v (ids::gain (c, b));
-            p.ch[c].freq[b] = (int) v (ids::freq (c, b));
-            p.ch[c].in[b] = v (ids::in (c, b)) > 0.5f;
-            p.ch[c].sw[b] = v (ids::sw (c, b)) > 0.5f;
-            p.ch[c].cut[b] = v (ids::cut (c, b)) > 0.5f;
+            p.ch[c].gain[b] = (int) v (prm.band[c][b].gain);
+            p.ch[c].freq[b] = (int) v (prm.band[c][b].freq);
+            p.ch[c].in[b] = v (prm.band[c][b].in) > 0.5f;
+            p.ch[c].sw[b] = v (prm.band[c][b].sw) > 0.5f;
+            p.ch[c].cut[b] = v (prm.band[c][b].cut) > 0.5f;
         }
-    p.link = v ("link") > 0.5f;
-    p.ms = v ("ms") > 0.5f;
-    p.warm = v ("warm") > 0.5f;
-    p.warmCal = (int) v ("warmcal");
-    p.gainMatch = v ("match") > 0.5f;
-    p.bypass = v ("bypass") > 0.5f;
-    p.solo = (int) v ("solo") - 1;
-    p.outDb = v ("out");
-    p.tilt = (int) v ("tilt");
-    p.hpf = (int) v ("hpf");
-    p.lpf = (int) v ("lpf");
+    p.link = v (prm.link) > 0.5f;
+    p.ms = v (prm.ms) > 0.5f;
+    p.warm = v (prm.warm) > 0.5f;
+    p.warmCal = (int) v (prm.warmCal);
+    p.gainMatch = v (prm.match) > 0.5f;
+    p.bypass = v (prm.bypass) > 0.5f;
+    p.solo = (int) v (prm.solo) - 1;
+    p.outDb = v (prm.out);
+    p.tilt = (int) v (prm.tilt);
+    p.hpf = (int) v (prm.hpf);
+    p.lpf = (int) v (prm.lpf);
     engine.setParams (p);
 }
 
@@ -94,6 +102,7 @@ void MasteringEqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
 {
     sr = sampleRate;
     engine.prepare (sampleRate);
+    if (isNonRealtime()) engine.waitForTable();   // offline bounce: exact curves for every automated step
     updateEngineParams();
     subPhase.prepare ({ sampleRate, (juce::uint32) juce::jmax (1, samplesPerBlock), 2 });
     const int h = (int) apvts.getRawParameterValue ("hpf")->load();
@@ -104,7 +113,8 @@ void MasteringEqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     wasMixed = mixed;
     dryLen = deq::mixedPhaseLength (sampleRate) / 2;
     dryRing.setSize (2, dryLen); dryRing.clear(); dryPos = 0;
-    dryBlock.setSize (2, juce::jmax (1, samplesPerBlock)); dryBlock.clear();
+    for (auto* b : { &dryBlock, &firBlock }) { b->setSize (2, juce::jmax (1, samplesPerBlock)); b->clear(); }
+    dryBlockD.setSize (2, juce::jmax (1, samplesPerBlock)); dryBlockD.clear();
 }
 
 void MasteringEqProcessor::loadMixedPhaseIR (int hpfIndex)
@@ -136,47 +146,63 @@ bool MasteringEqProcessor::isBusesLayoutSupported (const BusesLayout& layouts) c
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
-void MasteringEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void MasteringEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) { processAny (buffer, dryBlock); }
+void MasteringEqProcessor::processBlock (juce::AudioBuffer<double>& buffer, juce::MidiBuffer&) { processAny (buffer, dryBlockD); }
+
+template <typename Sample>
+void MasteringEqProcessor::processAny (juce::AudioBuffer<Sample>& buffer, juce::AudioBuffer<Sample>& dry)
 {
     juce::ScopedNoDenormals noDenormals;
     updateEngineParams();
     const int n = buffer.getNumSamples();
 
-    // SUB mixed phase: correction FIR before the EQ (everything up to the Warm stage is linear,
-    // so the order does not change the result)
-    const bool mixed = apvts.getRawParameterValue ("submix")->load() > 0.5f;
-    const int h = (int) apvts.getRawParameterValue ("hpf")->load();
+    // SUB mixed phase: correction FIR before the EQ. The FIR and the SUB high-pass are both linear
+    // and come first, so the Warm inductor (Low/Bottom boosts) already sees the corrected lows.
+    const bool mixed = prm.subMix->load() > 0.5f;
+    const int h = (int) prm.hpf->load();
     wantedHpf.store (h);
     if (mixed != mixedOn.load() || (mixed && h != loadedHpf.load())) { mixedOn.store (mixed); triggerAsyncUpdate(); }
     const int nch = juce::jmin (2, buffer.getNumChannels());
     if (nch == 0 || n == 0) return;
 
     // the dry copy always runs (cheap), so it is already filled when the FIR is switched on
-    if (dryBlock.getNumSamples() < n) dryBlock.setSize (2, n, false, false, true);   // host exceeded its announced block size
+    if (dry.getNumSamples() < n) dry.setSize (2, n, false, false, true);   // host exceeded its announced block size
     for (int c = 0; c < nch; ++c)
     {
-        const float* in = buffer.getReadPointer (c);
-        float* ring = dryRing.getWritePointer (c);
-        float* out = dryBlock.getWritePointer (c);
+        const Sample* in = buffer.getReadPointer (c);
+        double* ring = dryRing.getWritePointer (c);
+        Sample* out = dry.getWritePointer (c);
         int pos = dryPos;
-        for (int i = 0; i < n; ++i) { out[i] = ring[pos]; ring[pos] = in[i]; if (++pos >= dryLen) pos = 0; }
+        for (int i = 0; i < n; ++i) { out[i] = (Sample) ring[pos]; ring[pos] = in[i]; if (++pos >= dryLen) pos = 0; }
     }
     dryPos = (dryPos + n) % dryLen;
 
     if (mixed)
     {
         if (! wasMixed) subPhase.reset();   // no stale history from the last time it ran
-        juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
-        subPhase.process (juce::dsp::ProcessContextReplacing<float> (block));
+        // the correction FIR runs in 32-bit float; everything else follows the host precision
+        if constexpr (std::is_same_v<Sample, float>)
+        {
+            juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
+            subPhase.process (juce::dsp::ProcessContextReplacing<float> (block));
+        }
+        else
+        {
+            if (firBlock.getNumSamples() < n) firBlock.setSize (2, n, false, false, true);
+            for (int c = 0; c < nch; ++c) for (int i = 0; i < n; ++i) firBlock.setSample (c, i, (float) buffer.getSample (c, i));
+            juce::dsp::AudioBlock<float> block (firBlock.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
+            subPhase.process (juce::dsp::ProcessContextReplacing<float> (block));
+            for (int c = 0; c < nch; ++c) for (int i = 0; i < n; ++i) buffer.setSample (c, i, (double) firBlock.getSample (c, i));
+        }
     }
     if (mixed != wasMixed)
-        buffer.applyGainRamp (0, juce::jmin (n, 256), 0.0f, 1.0f);   // the timing jumps when the FIR is toggled: soften it
+        buffer.applyGainRamp (0, juce::jmin (n, 256), (Sample) 0, (Sample) 1);   // the timing jumps when the FIR is toggled: soften it
     wasMixed = mixed;
 
-    const float* dL = mixed ? dryBlock.getReadPointer (0) : nullptr;
-    const float* dR = mixed && nch > 1 ? dryBlock.getReadPointer (1) : nullptr;
-    if (nch >= 2) engine.process (buffer.getWritePointer (0), buffer.getWritePointer (1), n, dL, dR);
-    else engine.process (buffer.getWritePointer (0), nullptr, n, dL, nullptr);
+    const Sample* dL = mixed ? dry.getReadPointer (0) : nullptr;
+    const Sample* dR = mixed && nch > 1 ? dry.getReadPointer (1) : nullptr;
+    if (nch >= 2) engine.process<Sample> (buffer.getWritePointer (0), buffer.getWritePointer (1), n, dL, dR);
+    else engine.process<Sample> (buffer.getWritePointer (0), nullptr, n, dL, nullptr);
 }
 
 void MasteringEqProcessor::getStateInformation (juce::MemoryBlock& dest)
@@ -209,11 +235,11 @@ void MasteringEqProcessor::applyPreset (int index)
 {
     auto set = [this] (const juce::String& id, float value)
     {
-        if (auto* prm = apvts.getParameter (id))
+        if (auto* target = apvts.getParameter (id))
         {
-            prm->beginChangeGesture();
-            prm->setValueNotifyingHost (prm->convertTo0to1 (value));
-            prm->endChangeGesture();
+            target->beginChangeGesture();
+            target->setValueNotifyingHost (target->convertTo0to1 (value));
+            target->endChangeGesture();
         }
     };
     for (auto* p : getParameters())

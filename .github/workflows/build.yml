@@ -17,7 +17,7 @@ jobs:
       - name: Engine tests
         if: runner.os == 'macOS'
         run: |
-          c++ -O2 -std=c++17 -ISource tests/engine_test.cpp -o engine_test
+          c++ -O2 -std=c++17 -ISource tests/engine_test.cpp -o engine_test -pthread
           ./engine_test
 
       - name: Configure (Windows)

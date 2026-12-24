@@ -298,10 +298,61 @@ int main()
                 auto r = thd (lv, f, 48000);
                 std::printf ("warm  %5.1f dBFS  %6.0f Hz  THD+N %.4f %%  gain %+.2f dB\n", 20 * std::log10 (lv), f, r.first, r.second);
             }
-        auto low = thd (0.125, 1000, 48000), hiLevel = thd (1.0, 10000, 48000);
-        CHECK (low.first < 0.05, "warm low-level THD %.4f", low.first);
+        auto low = thd (0.125, 1000, 48000), hiLevel = thd (1.0, 5000, 48000);
+        CHECK (low.first < 0.15, "warm low-level THD %.4f", low.first);   // tube stage: about 0.1 % at 0 dBu
         CHECK (hiLevel.first > low.first * 5, "warm THD should rise with level/frequency");
         CHECK (std::abs (low.second) < 0.3, "warm passband gain %.2f", low.second);
+    }
+
+    // 7b. Warm passive character: inductor round trip is exact in the linear zone, saturates hot
+    //     lows more than hot mids; the Warm shelves get a soft overshoot, the cut stays the mirror
+    {
+        auto indThd = [] (double level, double f, double fs)
+        {
+            Inductor d; d.prepare (fs);
+            const int n = (int) fs; std::vector<double> y (n);
+            for (int i = 0; i < n; ++i) y[i] = d.tick (level * std::sin (2 * pi * f * i / fs));
+            double s = 0, c = 0; const int a = n / 2;
+            for (int i = a; i < n; ++i) { s += y[i] * std::sin (2 * pi * f * i / fs); c += y[i] * std::cos (2 * pi * f * i / fs); }
+            s *= 2.0 / (n - a); c *= 2.0 / (n - a);
+            double res = 0, tot = 0, mean = 0;
+            for (int i = a; i < n; ++i) mean += y[i];
+            mean /= (n - a);
+            for (int i = a; i < n; ++i) { const double fu = s * std::sin (2 * pi * f * i / fs) + c * std::cos (2 * pi * f * i / fs); res += (y[i] - mean - fu) * (y[i] - mean - fu); tot += fu * fu; }
+            return std::make_pair (100 * std::sqrt (res / tot), 20 * std::log10 (std::sqrt (s * s + c * c) / level));
+        };
+        for (double lv : { 0.125, 0.5, 1.0 })
+            for (double f : { 40.0, 100.0, 400.0 })
+            {
+                auto r = indThd (lv, f, 48000);
+                std::printf ("inductor %5.1f dB(drive)  %4.0f Hz  THD+N %.3f %%  gain %+.2f dB\n", 20 * std::log10 (lv), f, r.first, r.second);
+            }
+        auto small = indThd (0.02, 100, 48000), hotLow = indThd (0.5, 40, 48000), hotMid = indThd (0.5, 400, 48000);
+        CHECK (small.first < 0.01 && std::abs (small.second) < 0.01, "inductor not transparent at low level (%.4f %%, %.3f dB)", small.first, small.second);
+        CHECK (hotLow.first > 4 * hotMid.first, "inductor should saturate lows more than mids (%.3f vs %.3f)", hotLow.first, hotMid.first);
+
+        auto over = [] (Kind k, double f0, double g, double Q)
+        {
+            const Coeffs c = design (k, f0, g, false, 48000, Q, true);
+            double mx = -99; for (double f = 10; f < 22000; f *= 1.01) mx = std::max (mx, c.magDb (f, 48000));
+            return mx - g;
+        };
+        const double lc = over (Kind::lowShelf, 100, 6, shelfQClean), lw = over (Kind::lowShelf, 100, 6, shelfQWarm);
+        std::printf ("low shelf +6 dB overshoot: clean %+.2f dB, warm %+.2f dB\n", lc, lw);
+        CHECK (lc < 0.05 && lw > 0.15 && lw < 0.4, "warm shelf overshoot (clean %.2f, warm %.2f)", lc, lw);
+        const Coeffs up = design (Kind::highShelf, 7000, 9, false, 48000, shelfQWarm, true), dn = design (Kind::highShelf, 7000, -9, false, 48000, shelfQWarm, true);
+        double worst = 0; for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (up.magDb (f, 48000) + dn.magDb (f, 48000)));
+        CHECK (worst < 0.05, "warm shelf mirror %.3f", worst);
+
+        // engine: Warm with a Low boost runs clean (finite, no blow-up), Warm off stays bit-exact at neutral
+        Engine e; e.prepare (48000); e.waitForTable();
+        Params w; w.ch[0].gain[0] = 18; w.ch[0].gain[1] = 12; w.warm = true; e.setParams (w);
+        std::vector<float> l (48000), r (48000);
+        for (int i = 0; i < 48000; ++i) { l[i] = (float) (0.5 * std::sin (2 * pi * 50 * i / 48000.0)); r[i] = (float) (0.5 * std::sin (2 * pi * 3000 * i / 48000.0)); }
+        for (int i = 0; i < 48000; i += 512) { if (i == 24064) { w.warm = false; e.setParams (w); } if (i == 36352) { w.warm = true; e.setParams (w); } e.process (l.data() + i, r.data() + i, std::min (512, 48000 - i)); }
+        double pk = 0; bool fin = true; for (int i = 0; i < 48000; ++i) { if (! std::isfinite (l[i]) || ! std::isfinite (r[i])) fin = false; pk = std::max (pk, (double) std::abs (l[i])); }
+        std::printf ("warm engine, +12 dB lows, Warm toggled twice: peak %.3f\n", pk);
+        CHECK (fin && pk < 3.0, "warm engine with low boosts blows up (peak %.3f)", pk);
     }
 
     // robustness: M/S toggled during playback is click-free; Bypass uses the dry input; NaN recovery
@@ -350,6 +401,75 @@ int main()
         bool fin = true; double tail = 0;
         for (int i = n / 2; i < n; ++i) { if (! std::isfinite (a3[i]) || ! std::isfinite (b3[i])) fin = false; tail += a3[i] * a3[i]; }
         CHECK (fin && tail > 100, "NaN in the input must not latch the engine");
+    }
+
+    // ---- mastering-grade checks: exact curves, no clicks, loudness gain match, 64-bit path
+    {
+        for (double fs : { 44100.0, 48000.0, 96000.0 })
+        {
+            auto t = Tables::get (fs); t->wait();
+            double bells = 0, shelves = 0, cuts = 0, mirror = 0, q = 0;
+            for (int b = 0; b < numBands; ++b) for (int sw = 0; sw < 2; ++sw) for (int fi = 0; fi < numFreq; ++fi) for (int gi = 1; gi < numGain; ++gi)
+            {
+                const Kind k = Engine::kindFor (b, sw);
+                const Analog h = analogFor (k, freqTable (b)[fi], gainTable()[gi], sw, shelfQClean, true);
+                const Pair& up = t->band[b][sw][0][fi][gi]; const Pair& dn = t->band[b][sw][1][fi][gi];
+                q = std::max (q, sharpest (up));
+                for (double f = 20; f <= std::min (20000.0, 0.45 * fs); f *= 1.008)
+                {
+                    const double a = analogDb (h, f); if (a < -40) continue;
+                    double& w = k == Kind::bell ? bells : (k == Kind::lowShelf || k == Kind::highShelf) ? shelves : cuts;
+                    w = std::max (w, std::abs (a - up.magDb (f, fs)));
+                    if (k != Kind::lowCut && k != Kind::highCut) mirror = std::max (mirror, std::abs (up.magDb (f, fs) + dn.magDb (f, fs)));
+                }
+            }
+            std::printf ("tables %.0f: worst error, every knob position: bells %.3f, shelves %.3f, cuts %.3f dB; mirror %.4f dB; sharpest root Q %.1f\n", fs, bells, shelves, cuts, mirror, q);
+            CHECK (bells < 0.05, "bells %.3f", bells); CHECK (shelves < 0.3, "shelves %.3f", shelves); CHECK (cuts < 0.3, "cuts %.3f", cuts);
+            CHECK (mirror < 0.001, "mirror %.4f", mirror);
+        }
+        auto clicks = [] (const char* name, Params p, auto&& change)
+        {
+            const double fs = 48000; const int n = 96000; Engine e; e.prepare (fs); e.waitForTable(); e.setParams (p);
+            std::vector<float> l (n), r (n); for (int i = 0; i < n; ++i) l[i] = r[i] = (float) (0.5 * std::sin (2 * pi * 60 * i / fs));
+            for (int i = 0; i < n; i += 64) { if (i >= n / 2) change (p, (i - n / 2) / 64); e.setParams (p); e.process (&l[i], &r[i], 64); }
+            double worst = 0; for (int i = n / 2 - 8; i < n; ++i) worst = std::max (worst, (double) std::abs (l[i] - 2 * l[i - 1] + l[i - 2]));
+            std::printf ("clicks, %-22s %.1f dBFS\n", name, 20 * std::log10 (worst));
+            CHECK (worst < 1.5e-4, "%s clicks (%.1f dBFS)", name, 20 * std::log10 (worst));
+        };
+        Params z; Params lo; lo.ch[0].gain[0] = 6; Params mid; mid.ch[0].gain[2] = 14;
+        clicks ("fast gain turn", lo, [] (Params& p, int k) { p.ch[0].gain[0] = std::min (18, 6 + k); });
+        clicks ("fast frequency turn", mid, [] (Params& p, int k) { p.ch[0].freq[2] = std::min (10, k); });
+        clicks ("sub filter sweep", z, [] (Params& p, int k) { p.hpf = std::min (8, k); });
+        clicks ("Warm on", lo, [] (Params& p, int) { p.warm = true; });
+        clicks ("solo on", lo, [] (Params& p, int) { p.solo = 0; });
+        clicks ("bypass double toggle", lo, [] (Params& p, int k) { p.bypass = k < 2; });
+        {
+            // a fast turn must land on the last position
+            Engine e; e.prepare (48000); e.waitForTable(); e.setParams (z);
+            std::vector<float> l (64), r (64); Params p;
+            for (int k = 0; k < 14; ++k) { p.ch[0].gain[2] = k + 1; e.setParams (p); e.process (l.data(), r.data(), 64); }
+            for (int k = 0; k < 40; ++k) { e.setParams (p); e.process (l.data(), r.data(), 64); }
+            Engine d; d.prepare (48000); d.waitForTable(); d.setParams (p);
+            CHECK (std::abs (e.responseDb (0, 1000) - d.responseDb (0, 1000)) < 1e-9, "fast turn did not land on the final step");
+        }
+        auto loud = [] (const std::vector<double>& x) { KWeight k; k.prepare (48000); double s = 0; for (size_t i = 0; i < x.size(); ++i) { const double w = k.power (x[i]); if (i > x.size() / 2) s += w; } return 10 * std::log10 (s); };
+        for (int t = 0; t < 3; ++t)
+        {
+            std::vector<double> l (48000 * 24); double b0 = 0, b1 = 0, b2 = 0; unsigned s = 7;
+            for (auto& x : l) { s = s * 1664525u + 1013904223u; const double w = (double) (int) s / 2147483648.0; b0 = .99765 * b0 + w * .0990460; b1 = .963 * b1 + w * .2965164; b2 = .57 * b2 + w * 1.0526913; x = .05 * (b0 + b1 + b2 + w * .1848); }
+            auto r = l; const auto in = l; Params p; p.gainMatch = true;
+            if (t == 0) p.ch[0].gain[0] = 12; else if (t == 1) p.ch[0].gain[4] = 8; else p.ch[0].gain[3] = 8;
+            Engine e; e.prepare (48000); e.waitForTable(); e.setParams (p); e.process (l.data(), r.data(), (int) l.size());
+            const double d = loud (l) - loud (in); std::printf ("gain match (64-bit path), band %d: %+.3f LU\n", t == 0 ? 0 : t == 1 ? 4 : 3, d);
+            CHECK (std::abs (d) < 0.15, "gain match %.2f LU", d);
+        }
+        {
+            // a bounce that starts right after prepare() runs on the exact curves
+            Engine a, b; Params p; p.ch[0].gain[4] = 14; p.ch[0].freq[4] = 4; p.tilt = 16;
+            a.prepare (88200); a.setParams (p); b.prepare (88200); b.waitForTable(); b.setParams (p);
+            double w = 0; for (double f = 20; f < 20000; f *= 1.1) w = std::max (w, std::abs (a.responseDb (0, f) - b.responseDb (0, f)));
+            CHECK (w < 0.08, "first block differs from the table by %.3f dB", w);
+        }
     }
 
     std::printf (fails ? "\n%d FAILURES\n" : "\nALL TESTS PASSED\n", fails);

@@ -1,8 +1,8 @@
 // Mastering EQ - DSP engine (no JUCE dependency, testable on its own).
 //
 // Five stepped bands per channel (Low shelf/cut, Bottom, Middle, Top bells, High shelf/cut),
-// two channels (L/R or M/S), a linear tilt bar with flat edges, optional Warm output stage (slew limiting + gentle class-A
-// harmonics, 4x oversampled), gain match and output.
+// two channels (L/R or M/S), a linear tilt bar with flat edges, optional Warm mode (passive-EQ character: tube output stage
+// + slew limiting, 4x oversampled, inductor saturation in the low bands, a soft overshoot on the shelves), gain match and output.
 //
 // Filters: analog prototypes turned into digital biquads by magnitude matching
 // (poles by matched-z, numerator fitted on |H|^2 at DC, Nyquist and a third point), so the
@@ -20,6 +20,9 @@
 #include <atomic>
 #include <thread>
 #include <string>
+#include <map>
+#include <memory>
+#include <mutex>
 
 namespace deq
 {
@@ -320,6 +323,11 @@ inline double lowShelfCorner (double f0, double gainDb)
     return f0 * std::pow (2.0, -0.5 * std::max (0.0, std::abs (gainDb) - 3.0) / 12.0);
 }
 
+// Warm: the shelves get a soft overshoot above the corner (and the matching dip on the other
+// side), like the passive shelves of a Massive Passive: about 0.25 dB at 6 dB, 0.4 dB at 12 dB.
+// Off, the shelves keep Q 0.62 (no overshoot, museq-like).
+constexpr double shelfQClean = 0.62, shelfQWarm = 0.9;
+
 inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double shelfQ = 0.62, bool slidingLow = false)
 {
     if (slidingLow && k == Kind::lowShelf) f0 = lowShelfCorner (f0, gainDb);
@@ -454,6 +462,230 @@ inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs, 
     return c;
 }
 
+// ---------------------------------------------------------------- two-section fit
+// One biquad cannot follow the analogue curve everywhere when a band sits close to Nyquist (up to
+// about 1 dB off in the top octave at 44.1 / 48 kHz). A second section takes up what is left.
+struct Pair
+{
+    Coeffs a, b;
+    Pair() = default;
+    Pair (const Coeffs& x) : a (x) {}
+    Pair (const Coeffs& x, const Coeffs& y) : a (x), b (y) {}
+    bool isIdentity() const { return a.isIdentity() && b.isIdentity(); }
+    bool operator== (const Pair& o) const { return a == o.a && b == o.b; }
+    double magDb (double f, double fs) const { return a.magDb (f, fs) + b.magDb (f, fs); }
+    std::complex<double> response (std::complex<double> z) const
+    {
+        auto H = [&] (const Coeffs& c) { return (c.b0 + c.b1 * z + c.b2 * z * z) / (1.0 + c.a1 * z + c.a2 * z * z); };
+        return H (a) * H (b);
+    }
+};
+inline Pair invert (const Pair& p) { return { invert (p.a), p.b.isIdentity() ? p.b : invert (p.b) }; }
+inline bool usable (const Pair& p) { return finite (p.a) && finite (p.b) && stable (p.a) && stable (p.b); }
+
+// Highest Q among the poles and zeros of a pair. The curves never need more than about 9: anything
+// sharper is a needle the fit slipped between two of its frequency points, and is refused.
+inline double sharpest (const Pair& p)
+{
+    auto q = [] (double c1, double c2)
+    {
+        if (c1 * c1 >= 4 * c2 || c2 <= 0) return 0.5;                  // real roots
+        const double r = std::sqrt (c2), th = std::acos (std::clamp (-c1 / (2 * r), -1.0, 1.0)), d = -std::log (r);
+        return d <= 1e-9 ? 1e9 : std::sqrt (th * th + d * d) / (2 * d);
+    };
+    double m = 0;
+    for (const auto* c : { &p.a, &p.b }) m = std::max ({ m, q (c->a1, c->a2), q (c->b1 / c->b0, c->b2 / c->b0) });
+    return m;
+}
+
+// Levenberg-Marquardt on the magnitude in dB, over both sections at once. Every polynomial is
+// written with the logs of |P(1)|, |P(-1)| and (p0 - p2): any value gives a stable,
+// minimum-phase section, so nothing has to be constrained and the phase follows the magnitude.
+// target(f) = analogue |H|^2.
+template <typename Target>
+inline Pair fitPair (Target&& target, double fs, double fmax, const Pair& start, double& err)
+{
+    constexpr int np = 12;
+    using Vec = std::array<double, np>;
+    struct Pt { double s, t, w; };
+    std::vector<Pt> pts;
+    for (double f = 20; f < 0.499 * fs; f *= (f < 1000 ? 1.15 : 1.045))
+    {
+        const double t = 10 * std::log10 (std::max (1e-12, target (f)));
+        const double w = (f <= fmax ? 1.0 : 0.05) * (t < -40 ? 0.0 : t < -12 ? 0.3 : 1.0);
+        if (w > 0) pts.push_back ({ std::pow (std::sin (pi * f / fs), 2), t, w });
+    }
+    auto pack = [] (double p0, double p1, double p2, double* v)
+    {
+        v[0] = std::log (std::max (1e-9, p0 + p1 + p2));
+        v[1] = std::log (std::max (1e-9, p0 - p1 + p2));
+        v[2] = std::log (std::max (1e-9, p0 - p2));
+    };
+    auto db = [] (const double* v, double s)
+    {
+        const double e = std::exp (v[0]), n = std::exp (v[1]), r = std::exp (v[2]), W = 0.5 * (e + n);
+        return 10 * std::log10 (std::max (1e-300, e * e * (1 - s) + n * n * s + 4 * (r * r - W * W) * s * (1 - s)));
+    };
+    auto cost = [&] (const Vec& v, std::vector<double>& r)
+    {
+        double c = 0;
+        for (size_t i = 0; i < pts.size(); ++i)
+        {
+            const double s = pts[i].s;
+            r[i] = pts[i].w * (db (&v[0], s) - db (&v[3], s) + db (&v[6], s) - db (&v[9], s) - pts[i].t);
+            c += r[i] * r[i];
+        }
+        return c;
+    };
+    auto unpack = [] (const Vec& v)
+    {
+        auto sec = [] (const double* n, const double* d)
+        {
+            auto poly = [] (const double* q, double* o)
+            {
+                const double e = std::exp (q[0]), m = std::exp (q[1]), r = std::exp (q[2]), W = 0.5 * (e + m);
+                o[0] = 0.5 * (W + r); o[1] = 0.5 * (e - m); o[2] = 0.5 * (W - r);
+            };
+            double N[3], D[3]; poly (n, N); poly (d, D);
+            Coeffs c; c.b0 = N[0] / D[0]; c.b1 = N[1] / D[0]; c.b2 = N[2] / D[0]; c.a1 = D[1] / D[0]; c.a2 = D[2] / D[0];
+            return c;
+        };
+        return Pair { sec (&v[0], &v[3]), sec (&v[6], &v[9]) };
+    };
+
+    Vec v;
+    pack (start.a.b0, start.a.b1, start.a.b2, &v[0]); pack (1, start.a.a1, start.a.a2, &v[3]);
+    pack (start.b.b0, start.b.b1, start.b.b2, &v[6]); pack (1, start.b.a1, start.b.a2, &v[9]);
+
+    const size_t m = pts.size();
+    std::vector<double> r (m), r2 (m), J (m * np);
+    double c = cost (v, r), lambda = 1e-2;
+    for (int it = 0; it < 60; ++it)
+    {
+        for (int k = 0; k < np; ++k)
+        {
+            const double h = 1e-5, sgn = (k / 3) % 2 ? -1.0 : 1.0;
+            const int g = (k / 3) * 3;
+            double q[3] = { v[(size_t) g], v[(size_t) g + 1], v[(size_t) g + 2] }, q0[3] = { q[0], q[1], q[2] };
+            q[k - g] += h;
+            for (size_t i = 0; i < m; ++i) J[i * np + (size_t) k] = sgn * pts[i].w * (db (q, pts[i].s) - db (q0, pts[i].s)) / h;
+        }
+        double A[np][np] {}, gr[np] {};
+        for (size_t i = 0; i < m; ++i)
+            for (int a = 0; a < np; ++a)
+            {
+                gr[a] += J[i * np + (size_t) a] * r[i];
+                for (int b = 0; b <= a; ++b) A[a][b] += J[i * np + (size_t) a] * J[i * np + (size_t) b];
+            }
+        bool better = false; double gain = 0;
+        for (int tries = 0; tries < 8 && ! better; ++tries)
+        {
+            double L[np][np] {}, y[np], d[np];           // Cholesky on the damped normal equations
+            for (int a = 0; a < np; ++a)
+                for (int b = 0; b <= a; ++b)
+                {
+                    double x = A[a][b] + (a == b ? lambda * (A[a][a] + 1e-3) : 0.0);
+                    for (int k = 0; k < b; ++k) x -= L[a][k] * L[b][k];
+                    L[a][b] = a == b ? std::sqrt (std::max (1e-14, x)) : x / L[b][b];
+                }
+            for (int a = 0; a < np; ++a) { y[a] = gr[a]; for (int k = 0; k < a; ++k) y[a] -= L[a][k] * y[k]; y[a] /= L[a][a]; }
+            for (int a = np - 1; a >= 0; --a) { d[a] = y[a]; for (int k = a + 1; k < np; ++k) d[a] -= L[k][a] * d[k]; d[a] /= L[a][a]; }
+            Vec t = v;
+            for (int a = 0; a < np; ++a) t[(size_t) a] = std::clamp (v[(size_t) a] - std::clamp (d[a], -1.0, 1.0), -20.0, 5.0);
+            const double c2 = cost (t, r2);
+            if (c2 < c) { better = true; gain = (c - c2) / c; v = t; c = c2; std::swap (r, r2); lambda = std::max (1e-9, lambda * 0.2); }
+            else lambda *= 5;
+        }
+        if (! better || c < 1e-6 || (gain < 1e-3 && it > 10)) break;
+    }
+    const Pair p = unpack (v);
+    err = 0;
+    for (double f = 20; f <= fmax; f *= (f < 1000 ? 1.04 : 1.01))
+    {
+        const double t = 10 * std::log10 (std::max (1e-12, target (f)));
+        if (t >= -40) err = std::max (err, std::abs (p.magDb (f, fs) - t));
+    }
+    if (! usable (p) || sharpest (p) > 14.0) err = 1e9;
+    return p;
+}
+
+// pole = zero section: identity, used as a starting point for the second section
+inline Coeffs seedSection (double fs, double fp, double zeroShift)
+{
+    auto pole = [&] (double f) { const double w = 2 * pi * f / fs, r = std::exp (-0.6 * w); return std::make_pair (-2 * r * std::cos (0.8 * w), r * r); };
+    const auto p = pole (fp), z = pole (fp * zeroShift);
+    Coeffs c; c.a1 = p.first; c.a2 = p.second;
+    const double k = (1 + p.first + p.second) / (1 + z.first + z.second);
+    c.b0 = k; c.b1 = k * z.first; c.b2 = k * z.second;
+    return c;
+}
+
+// Design used by the engine: one section where it is already within 0.03 dB of the analogue
+// curve, two sections otherwise. Cuts are the exact inverse of the matching boost. neighbour: the
+// result for the previous gain step, a good starting point when a whole table is computed.
+inline Pair designPair (Kind k, double f0, double gainDb, bool narrow, double fs, double shelfQ = 0.62, bool slidingLow = false,
+                        const Pair* neighbour = nullptr)
+{
+    const bool filter = (k == Kind::lowCut || k == Kind::highCut);
+    if (! filter && gainDb == 0) return {};
+    if (k == Kind::highCut && f0 >= 0.98 * 0.5 * fs && gainDb <= 0) return {};
+    const bool mirror = ! filter && gainDb < 0;
+    const double g = mirror ? -gainDb : gainDb;
+    const Analog h = analogFor (k, f0, g, narrow, shelfQ, slidingLow);
+    const double fm = (slidingLow && k == Kind::lowShelf) ? lowShelfCorner (f0, g) : f0;
+    const double fmax = std::min (20000.0, 0.45 * fs);
+    Pair best = matchAnalog (h, fs, 2 * pi * std::min (fm, 0.42 * fs));
+    double bestErr = usable (best) ? fitError (best.a, h, fs, fmax) : 1e9;
+    if (bestErr > 0.03 && k != Kind::lowCut)
+    {
+        auto target = [&] (double f) { return h.mag2 (2 * pi * f); };
+        const Coeffs one = best.a;
+        if (neighbour != nullptr && ! neighbour->b.isIdentity())
+        {
+            double e = 0;
+            const Pair c = fitPair (target, fs, fmax, *neighbour, e);
+            if (e < bestErr) { bestErr = e; best = c; }
+        }
+        if (bestErr > 0.03) for (const auto& seed : { std::make_pair (0.38, 1.05), std::make_pair (0.25, 0.95), std::make_pair (0.46, 1.03),
+                                  std::make_pair (0.30, 1.30), std::make_pair (0.15, 1.05), std::make_pair (0.42, 0.80) })
+        {
+            double e = 0;
+            const Pair c = fitPair (target, fs, fmax, { one, seedSection (fs, seed.first * fs, seed.second) }, e);
+            if (e < bestErr) { bestErr = e; best = c; }
+            if (bestErr < 0.03) break;
+        }
+    }
+    if (bestErr > 0.25)   // fall back on the single-section search if it does better
+    {
+        const Coeffs c = design (k, f0, g, narrow, fs, shelfQ, slidingLow);
+        if (finite (c) && stable (c) && fitError (c, h, fs, fmax) < bestErr) best = c;
+    }
+    if (mirror)
+    {
+        const Pair inv = invert (best);
+        return usable (inv) ? inv : Pair (design (k, f0, gainDb, narrow, fs, shelfQ, slidingLow));
+    }
+    return best;
+}
+
+// 4th-order Butterworth low-pass, both sections fitted together
+inline Pair lpfPair (double fc, double fs)
+{
+    const double w = 2 * pi * fc;
+    const Pair start { lpfSection (fc, 0, fs), lpfSection (fc, 1, fs) };
+    const Analog h0 { 0, 0, w * w, 1, w / 0.541196100146197, w * w }, h1 { 0, 0, w * w, 1, w / 1.306562964876377, w * w };
+    auto target = [&] (double f) { return h0.mag2 (2 * pi * f) * h1.mag2 (2 * pi * f); };
+    const double fmax = std::min (std::max (20000.0, 1.2 * fc), 0.45 * fs);
+    double e0 = 0, e1 = 0;
+    for (double f = 20; f <= fmax; f *= 1.04)
+    {
+        const double t = 10 * std::log10 (std::max (1e-12, target (f)));
+        if (t >= -40) e0 = std::max (e0, std::abs (start.magDb (f, fs) - t));
+    }
+    const Pair p = fitPair (target, fs, fmax, start, e1);
+    return e1 < e0 ? p : start;
+}
+
 // ---------------------------------------------------------------- filters
 struct Biquad
 {
@@ -469,22 +701,31 @@ struct Biquad
     void reset() { s1 = s2 = 0; }
 };
 
-// band with click-free coefficient changes: the old filter keeps running and is crossfaded out
+// Band with click-free coefficient changes: the old filter keeps running and is crossfaded out
+// (about 20 ms at any sample rate). A change that arrives during a fade waits for its end, and
+// only the latest one is kept: a fast knob turn or dense automation never restarts a fade halfway.
 struct Band
 {
-    Biquad cur, old;
-    int fadeLeft = 0;
-    static constexpr int fadeLen = 1024;
-    bool active = false, oldActive = false;
-
-    void setTarget (const Coeffs& c, bool on)
+    struct Filter
     {
-        if (on == active && (! on || c == cur.c)) return;
-        old = cur; oldActive = active;
-        if (on && ! active) cur.reset();           // fresh start from identity
-        cur.c = on ? c : Coeffs {};
-        active = on;
-        fadeLeft = fadeLen;
+        Biquad a, b;
+        bool two = false;
+        void set (const Pair& p) { a.c = p.a; b.c = p.b; const bool t = ! p.b.isIdentity(); if (t && ! two) b.reset(); two = t; }
+        inline double tick (double x) { x = a.tick (x); return two ? b.tick (x) : x; }
+        void reset() { a.reset(); b.reset(); }
+    };
+    Filter cur, old;
+    Pair target, next;
+    bool active = false, oldActive = false, nextOn = false, pending = false;
+    int fadeLeft = 0, fadeLen = 1024;
+
+    void prepare (double fs) { fadeLen = std::max (64, (int) std::lround (0.02 * fs)); reset(); }
+    void setNow (const Pair& p, bool on) { target = on ? p : Pair {}; cur.set (target); active = on; fadeLeft = 0; pending = false; }
+    void setTarget (const Pair& p, bool on)
+    {
+        if (on == active && (! on || p == target)) { pending = false; return; }
+        if (fadeLeft > 0) { next = p; nextOn = on; pending = true; return; }
+        start (p, on);
     }
     bool idle() const { return ! active && fadeLeft == 0; }
     inline double tick (double x)
@@ -492,18 +733,51 @@ struct Band
         const double yNew = active ? cur.tick (x) : x;
         if (fadeLeft == 0) return yNew;
         const double yOld = oldActive ? old.tick (x) : x;
-        const double t = (double) fadeLeft / fadeLen;   // 1 -> 0
-        --fadeLeft;
-        const double g = 0.5 - 0.5 * std::cos (pi * t);
+        const double g = 0.5 - 0.5 * std::cos (pi * fadeLeft / fadeLen);   // 1 -> 0
+        if (--fadeLeft == 0 && pending) { pending = false; start (next, nextOn); }
         return yNew + (yOld - yNew) * g;
     }
-    void reset() { cur.reset(); old.reset(); fadeLeft = 0; }
+    void reset() { cur.reset(); old.reset(); fadeLeft = 0; if (pending) setNow (next, nextOn); }
+
+private:
+    void start (const Pair& p, bool on)
+    {
+        old = cur; oldActive = active;
+        if (on && ! active) cur.reset();           // fresh start from identity
+        target = on ? p : Pair {};
+        cur.set (target);
+        active = on;
+        fadeLeft = fadeLen;
+    }
+};
+
+// Loudness weighting of ITU-R BS.1770 (K curve: high shelf + low cut), at any sample rate
+struct KWeight
+{
+    Biquad shelf, cut;
+    void prepare (double fs)
+    {
+        {
+            const double K = std::tan (pi * 1681.974450955533 / fs), Q = 0.7071752369554196;
+            const double Vh = std::pow (10.0, 3.999843853973347 / 20.0), Vb = std::pow (Vh, 0.4996667741545416);
+            const double a0 = 1 + K / Q + K * K;
+            shelf.c = { (Vh + Vb * K / Q + K * K) / a0, 2 * (K * K - Vh) / a0, (Vh - Vb * K / Q + K * K) / a0, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0 };
+        }
+        {
+            const double K = std::tan (pi * 38.13547087602444 / fs), Q = 0.5003270373238773, a0 = 1 + K / Q + K * K;
+            cut.c = { 1, -2, 1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0 };
+        }
+        reset();
+    }
+    void reset() { shelf.reset(); cut.reset(); }
+    inline double power (double x) { const double y = cut.tick (shelf.tick (x)); return y * y; }
 };
 
 // ---------------------------------------------------------------- Warm stage
-// 4x oversampled: soft slew-rate limiter (level and frequency dependent, like a slow output
-// amplifier) followed by a very gentle asymmetric class-A curve. Half-band IIR (allpass
-// polyphase) resamplers.
+// 4x oversampled output stage: a tube make-up amplifier (asymmetric soft curve, mostly 2nd
+// harmonic, the 3rd coming in when driven, cf. the tube stage of a Massive Passive), then a soft
+// slew-rate limiter (level and frequency dependent, like a slow output amplifier) that rounds off
+// the top and the harmonics of the tube. Half-band IIR (allpass polyphase) resamplers.
 struct HalfBand   // 2x up/down with two allpass chains (elliptic, ~-90 dB stopband)
 {
     static constexpr int n = 4;
@@ -536,7 +810,7 @@ struct HalfBand   // 2x up/down with two allpass chains (elliptic, ~-90 dB stopb
 // Calibration: which digital level counts as the analogue 0 dBu (like the 0 VU choice of the
 // Flavour MTC). The stage is driven by (-18 - cal) dB and given back the same amount, so the
 // level does not move, only how hard the stage works. Heat = smoothed peak of the drive,
-// 1.0 = +18 dBu equivalent, where the slew limit reaches 6 kHz.
+// 1.0 = +18 dBu equivalent, where the slew limit reaches 8 kHz.
 inline const double* warmCalTable() { static const double t[5] = { -12, -15, -18, -21, -24 }; return t; }
 constexpr int numWarmCal = 5, warmCalDefault = 2;
 
@@ -545,32 +819,43 @@ struct Warm
     HalfBand up1, up2, dn1, dn2;
     double y = 0, slewMax = 0.1, dcX = 0, dcY = 0, dcR = 0.9999;
     double drive = 1, heat = 0, heatDecay = 0.9999;
-    void setCal (double calDbfs) { drive = std::pow (10.0, (-18.0 - calDbfs) / 20.0); }
+    double driveT = 1, driveSm = 0.999;
+    void setCal (double calDbfs, bool now = true) { driveT = std::pow (10.0, (-18.0 - calDbfs) / 20.0); if (now) drive = driveT; }
 
     void prepare (double fs)
     {
         // calibration: -18 dBFS = 0 dBu. At 0 dBFS (+18 dBu) the slew limit is reached around
-        // 6 kHz, at -10 dBFS around 19 kHz (warm mode of the reference unit, manual p.13).
+        // 8 kHz (lighter than the 6 kHz of the reference unit: the tube stage now brings the
+        // colour, the slew limiter only rounds off what it adds).
         const double fsOs = 4 * fs;
-        slewMax = 2 * pi * 6000.0 / fsOs;          // max step per oversampled sample for a full-scale sine
-        dcR = std::exp (-2 * pi * 4.0 / fs);
+        slewMax = 2 * pi * 8000.0 / fsOs;          // max step per oversampled sample for a full-scale sine
+        dcR = std::exp (-2 * pi * 1.0 / fs);       // well below the sub: -0.01 dB at 20 Hz
+        driveSm = std::exp (-1.0 / (0.01 * fs));
         heatDecay = std::exp (-1.0 / (0.3 * fs));
         reset();
     }
     void reset() { up1.reset(); up2.reset(); dn1.reset(); dn2.reset(); y = 0; dcX = dcY = 0; heat = 0; }
 
+    // tube make-up stage: the squared term makes the curve asymmetric (2nd harmonic, under 0.1 %
+    // at 0 dBu, rising with level), the tanh brings the 3rd and a soft ceiling when driven
+    static constexpr double tubeH2 = 0.014, tubeG = 0.3;
+    static inline double tube (double v)
+    {
+        const double u = v + tubeH2 * v * v;
+        return std::tanh (tubeG * u) / tubeG;
+    }
     inline double shape (double x)
     {
-        // soft slew limiter: transparent while the slope stays well under the limit
-        const double d = x - y;
+        const double t = tube (x);
+        // soft slew limiter after the tube: rounds off the fast edges and the tube's harmonics
+        const double d = t - y;
         y += slewMax * std::tanh (d / slewMax);
-        // class-A style curve: mostly 2nd harmonic, a little 3rd, grows with level
-        const double v = y;
-        return v + 0.0016 * v * v - 0.0008 * v * v * v;
+        return y;
     }
     inline double tick (double x)
     {
         double a, b, s[4];
+        drive = driveT + (drive - driveT) * driveSm;   // calibration changes glide
         x *= drive;
         heat = std::max (std::abs (x), heat * heatDecay);
         up1.up (x, a, b);
@@ -580,10 +865,38 @@ struct Warm
         const double o0 = dn2.down (s[0], s[1]);
         const double o1 = dn2.down (s[2], s[3]);
         double out = dn1.down (o0, o1);
-        // remove the DC created by the asymmetric curve
+        // remove the DC created by the asymmetric tube curve
         const double hp = out - dcX + dcR * dcY;
         dcX = out; dcY = hp;
         return hp / drive;
+    }
+};
+
+// Inductor saturation (Warm, Low and Bottom bands, boost side): the flux in an inductor is the
+// integral of the voltage, so the lows drive the core harder than the mids. The boost signal of
+// the band is integrated (leaky, reference 100 Hz: a 100 Hz sine gives a flux equal to its level),
+// the flux goes through a sine curve with a small magnetising bias (after Airwindows Coils /
+// Coils2: sin() saturation with an offset, MIT licence), then is differentiated back. In the
+// linear zone the round trip is exact, so small boosts stay clean; big low boosts on a hot mix
+// round off and thicken. Levels follow the Warm calibration (0 dBu = drive 1).
+struct Inductor
+{
+    static constexpr double refHz = 100, satS = 3.0, bias = 0.02;
+    double phi = 0, phiS = 0, r = 0.999, K = 0.01;
+    void prepare (double fs) { K = 2 * pi * refHz / fs; r = std::exp (-2 * pi * 5.0 / fs); reset(); }
+    void reset() { phi = phiS = 0; }
+    static inline double sat (double p)
+    {
+        const double u = std::clamp (p / satS + bias, -0.5 * pi, 0.5 * pi);
+        return satS * (std::sin (u) - std::sin (bias)) / std::cos (bias);
+    }
+    inline double tick (double x)
+    {
+        phi = r * phi + K * x;
+        const double s = sat (phi);
+        const double out = (s - r * phiS) / K;
+        phiS = s;
+        return out;
     }
 };
 
@@ -609,46 +922,78 @@ struct Params
     double outDb = 0;
 };
 
+// Exact coefficients for every knob position at one sample rate, computed once on a background
+// thread and shared by all the instances of the plugin that run at that rate.
+struct Tables
+{
+    Pair band[numBands][2][2][numFreq][numGain];          // [band][switch][cut]
+    Pair warmShelf[2][2][numFreq][numGain];               // [low/high][cut]
+    Coeffs tilt[numTilt][numTiltSec];
+    std::atomic<bool> ready { false };
+
+    static std::shared_ptr<Tables> get (double fs)
+    {
+        static std::mutex m;
+        static std::map<double, std::weak_ptr<Tables>> all;
+        const std::lock_guard<std::mutex> lock (m);
+        if (auto t = all[fs].lock()) return t;
+        std::shared_ptr<Tables> t (new Tables (fs));
+        all[fs] = t;
+        return t;
+    }
+    ~Tables() { stop.store (true); wait(); }
+    void wait() { const std::lock_guard<std::mutex> lock (joinMutex); if (worker.joinable()) worker.join(); }
+
+private:
+    explicit Tables (double fs) { worker = std::thread ([this, fs] { build (fs); }); }
+
+    void build (double fs);
+    template <typename Dest>
+    void row (Dest& boost, Dest& cut, Kind k, double f0, bool sw, double fs, double shelfQ)
+    {
+        const bool filter = (k == Kind::lowCut || k == Kind::highCut);
+        for (int gi = 0; gi < numGain; ++gi)
+        {
+            const double g = gainTable()[gi];
+            boost[gi] = designPair (k, f0, g, sw, fs, shelfQ, true, gi > 1 ? &boost[gi - 1] : nullptr);
+            if (filter) { cut[gi] = boost[gi]; continue; }
+            cut[gi] = boost[gi].isIdentity() ? Pair {} : invert (boost[gi]);
+            if (! usable (cut[gi])) cut[gi] = designPair (k, f0, -g, sw, fs, shelfQ, true);
+        }
+    }
+    std::thread worker;
+    std::mutex joinMutex;
+    std::atomic<bool> stop { false };
+};
+
 class Engine
 {
 public:
-    ~Engine() { stopWorker(); }
+    Engine() = default;
 
     // Precise coefficients for every step are computed on a worker thread (about 1 s at 44.1 kHz);
     // until they are ready, a fast matched design is used.
     void prepare (double sampleRate)
     {
-        stopWorker();
         fs = sampleRate;
-        tableReady.store (false);
-        worker = std::thread ([this, sr = sampleRate]
+        tables = Tables::get (fs);
+        for (auto& c : par) for (auto& b : c) b.prepare (fs);
+        for (auto& c : ser) for (auto& b : c) b.prepare (fs);
+        for (auto& c : tiltB) for (auto& b : c) b.prepare (fs);
+        for (auto& c : hpfB) for (auto& b : c) b.prepare (fs);
+        for (auto& c : lpfB) for (auto& b : c) b.prepare (fs);
+        for (int li = 0; li < numLpf; ++li)      // designed here, never on the audio thread
         {
-            for (int b = 0; b < numBands && ! stopFlag.load(); ++b)
-                for (int v = 0; v < 4; ++v)
-                {
-                    const bool sw = v & 1, cut = v & 2;
-                    const Kind k = kindFor (b, sw);
-                    const bool filter = (k == Kind::lowCut || k == Kind::highCut);
-                    for (int fi = 0; fi < numFreq; ++fi)
-                        for (int gi = 0; gi < numGain; ++gi)
-                        {
-                            const double g = gainTable()[gi];
-                            table[b][v][fi][gi] = design (k, freqTable (b)[fi], (cut && ! filter) ? -g : g, sw, sr, 0.62, true);
-                        }
-                }
-            for (int ti = 0; ti < numTilt && ! stopFlag.load(); ++ti)
-                for (int s = 0; s < numTiltSec; ++s)
-                    tiltTable[ti][s] = design (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, sr, tiltShelfQ);
-            if (! stopFlag.load()) tableReady.store (true);
-        });
-        for (auto& c : par) for (auto& b : c) b.reset();
-        for (auto& c : ser) for (auto& b : c) b.reset();
-        for (auto& c : tiltB) for (auto& b : c) b.reset();
-        for (auto& c : hpfB) for (auto& b : c) b.reset();
-        for (auto& c : lpfB) for (auto& b : c) b.reset();
-        lpfIdx = -1;
+            lpfCo[li] = (li > 0 && lpfTable()[li] < 0.46 * fs) ? lpfPair (lpfTable()[li], fs) : Pair {};
+            if (! usable (lpfCo[li])) lpfCo[li] = Pair {};
+        }
+        for (auto& k : kIn) k.prepare (fs);
+        for (auto& k : kOut) k.prepare (fs);
+        warmStep = bypassStep = 1.0 / (0.02 * fs);
+        gmSm = std::exp (-1.0 / (0.2 * fs));
         for (auto& w : warm) w.prepare (fs);
-        for (auto& s : soloF) s.reset();
+        for (auto& c : ind) for (auto& d : c) d.prepare (fs);
+        for (auto& s : soloF) s.prepare (fs);
         gmIn = gmOut = 1e-6; gmGain = 1; outGain = 1;
         gmCoef = std::exp (-1.0 / (2.5 * fs));
         smCoef = std::exp (-1.0 / (0.02 * fs));
@@ -657,11 +1002,13 @@ public:
         apply (p);
     }
 
+    // Before the first process() call the exact curves are designed on the spot, so a bounce that
+    // starts right after prepare() already runs on them.
     void setParams (const Params& np)
     {
         p = np; apply (p);
     }
-    void waitForTable() { if (worker.joinable()) worker.join(); }
+    void waitForTable() { if (tables) tables->wait(); }
     int latency() const { return 0; }   // the IIR oversampler adds only phase shift, no fixed delay
     float gainMatchDb() const { return (float) (20 * std::log10 (gmGain)); }
     // Warm heat, 1.0 = top of the sweet spot (+18 dBu equivalent); 0 when Warm is off
@@ -673,19 +1020,18 @@ public:
     double responseDb (int channel, double f) const
     {
         const std::complex<double> z = std::polar (1.0, -2 * pi * f / fs);
-        auto H = [&] (const Coeffs& c) { return (c.b0 + c.b1 * z + c.b2 * z * z) / (1.0 + c.a1 * z + c.a2 * z * z); };
+        auto H = [&] (const Pair& p2) { return p2.response (z); };
         std::complex<double> hp = 1.0, hs = 1.0;
         for (int s = 0; s < 2; ++s)
-            if (hpfB[channel][s].active) hs *= H (hpfB[channel][s].cur.c);
-        for (int s = 0; s < 2; ++s)
-            if (lpfB[channel][s].active) hs *= H (lpfB[channel][s].cur.c);
+            if (hpfB[channel][s].active) hs *= H (hpfB[channel][s].target);
+        if (lpfB[channel][0].active) hs *= H (lpfB[channel][0].target);
         for (int b = 0; b < numBands; ++b)
         {
-            if (par[channel][b].active) hp += H (par[channel][b].cur.c) - 1.0;
-            if (ser[channel][b].active) hs *= H (ser[channel][b].cur.c);
+            if (par[channel][b].active) hp += H (par[channel][b].target) - 1.0;
+            if (ser[channel][b].active) hs *= H (ser[channel][b].target);
         }
         for (int s = 0; s < numTiltSec; ++s)
-            if (tiltB[channel][s].active) hs *= H (tiltB[channel][s].cur.c);
+            if (tiltB[channel][s].active) hs *= H (tiltB[channel][s].target);
         return 20 * std::log10 (std::abs (hp * hs));
     }
 
@@ -698,7 +1044,8 @@ public:
 
     // dryL / dryR (optional): the untouched input, latency-aligned, used by Bypass. The processor
     // passes it when a phase-correction FIR runs before the engine, so Bypass stays truly clean.
-    void process (float* L, float* R, int n, const float* dryL = nullptr, const float* dryR = nullptr)
+    template <typename Sample>
+    void process (Sample* L, Sample* R, int n, const Sample* dryL = nullptr, const Sample* dryR = nullptr)
     {
         const bool stereo = R != nullptr;
         bool bad = false;
@@ -710,7 +1057,7 @@ public:
 
             if (p.bypass && ! bypassFading())
             {
-                L[i] = (float) byL; if (stereo) R[i] = (float) byR;
+                L[i] = (Sample) byL; if (stereo) R[i] = (Sample) byR;
                 meter (byL, byR, byL, byR);
                 continue;
             }
@@ -728,6 +1075,7 @@ public:
                     for (auto& c : hpfB) for (auto& bd : c) bd.reset();
                     for (auto& c : lpfB) for (auto& bd : c) bd.reset();
                     for (auto& s : soloF) s.reset();
+                    for (auto& c : ind) for (auto& d : c) d.reset();
                 }
             }
             else if (msFade < 1) msFade = std::min (1.0, msFade + msStep);
@@ -746,8 +1094,13 @@ public:
             double wa = a, wb = b;
             for (int k = 0; k < numBands; ++k)
             {
-                if (! par[0][k].idle()) wa += par[0][k].tick (a) - a;
-                if (stereo && ! par[1][k].idle()) wb += par[1][k].tick (b) - b;
+                if (! par[0][k].idle()) wa += boostOut (0, k, par[0][k].tick (a) - a);
+                else if (k < 2) ind[0][k].reset();
+                if (stereo)
+                {
+                    if (! par[1][k].idle()) wb += boostOut (1, k, par[1][k].tick (b) - b);
+                    else if (k < 2) ind[1][k].reset();
+                }
             }
             // ... cuts and the resonant filters run in series (exact mirror of the boost, deep cuts stay deep)
             for (int k = 0; k < numBands; ++k)
@@ -762,38 +1115,36 @@ public:
                 if (stereo && ! tiltB[1][k].idle()) wb = tiltB[1][k].tick (wb);
             }
             // ultrasonic low-pass, end of the EQ
-            for (int k = 0; k < 2; ++k)
-            {
-                if (! lpfB[0][k].idle()) wa = lpfB[0][k].tick (wa);
-                if (stereo && ! lpfB[1][k].idle()) wb = lpfB[1][k].tick (wb);
-            }
-            if (p.solo >= 0)
-            {
-                wa = soloF[0].tick (wa);
-                if (stereo) wb = soloF[1].tick (wb);
-            }
+            if (! lpfB[0][0].idle()) wa = lpfB[0][0].tick (wa);
+            if (stereo && ! lpfB[1][0].idle()) wb = lpfB[1][0].tick (wb);
+            if (! soloF[0].idle()) wa = soloF[0].tick (wa);
+            if (stereo && ! soloF[1].idle()) wb = soloF[1].tick (wb);
 
             double oL = wa, oR = wb;
             if (useMs && stereo) { oL = wa + wb; oR = wa - wb; }
 
-            if (p.warm)
+            // Warm comes in and goes out over 20 ms, no click
+            warmMix = std::clamp (warmMix + (p.warm ? warmStep : -warmStep), 0.0, 1.0);
+            if (warmMix > 0)
             {
-                oL = warm[0].tick (oL);
-                if (stereo) oR = warm[1].tick (oR);
+                const double m = warmMix * warmMix * (3 - 2 * warmMix);
+                oL += (warm[0].tick (oL) - oL) * m;
+                if (stereo) oR += (warm[1].tick (oR) - oR) * m;
             }
 
-            // gain match: slow RMS follower, compensates the loudness change of the EQ
-            if (p.gainMatch && p.solo < 0)
+            // gain match: compares the loudness (BS.1770 K weighting, 2.5 s) before and after the
+            // EQ. Measured all the time, so it is already right when the button is pressed.
+            if (soloF[0].idle() && soloF[1].idle())
             {
-                gmIn = gmCoef * gmIn + (1 - gmCoef) * (inL * inL + inR * inR);
-                gmOut = gmCoef * gmOut + (1 - gmCoef) * (oL * oL + oR * oR);
-                if (gmIn > 1e-9 && gmOut > 1e-9)
-                {
-                    const double target = std::clamp (std::sqrt (gmIn / gmOut), 0.25, 4.0);
-                    gmGain = target + (gmGain - target) * 0.9999;
-                }
+                gmIn = gmCoef * gmIn + (1 - gmCoef) * (kIn[0].power (inL) + (stereo ? kIn[1].power (inR) : 0.0));
+                gmOut = gmCoef * gmOut + (1 - gmCoef) * (kOut[0].power (oL) + (stereo ? kOut[1].power (oR) : 0.0));
             }
-            else if (! p.gainMatch) gmGain = 1 + (gmGain - 1) * 0.999;
+            {
+                double target = gmGain;                   // silence: hold
+                if (! p.gainMatch) target = 1;
+                else if (gmIn > 1e-8 && gmOut > 1e-8) target = std::clamp (std::sqrt (gmIn / gmOut), 0.25, 4.0);
+                gmGain = target + (gmGain - target) * gmSm;
+            }
 
             outGain = outT + (outGain - outT) * smCoef;
             const double g = outGain * gmGain * msFade;
@@ -804,13 +1155,13 @@ public:
 
             if (bypassMix > 0)   // short crossfade when toggling bypass
             {
-                const double t = bypassMix;
+                const double t = bypassMix * bypassMix * (3 - 2 * bypassMix);
                 oL = oL * (1 - t) + byL * t; oR = oR * (1 - t) + byR * t;
             }
-            bypassMix = std::clamp (bypassMix + (p.bypass ? 1.0 : -1.0) / 512.0, 0.0, 1.0);
+            bypassMix = std::clamp (bypassMix + (p.bypass ? bypassStep : -bypassStep), 0.0, 1.0);
 
-            L[i] = (float) oL;
-            if (stereo) R[i] = (float) oR;
+            L[i] = (Sample) oL;
+            if (stereo) R[i] = (Sample) oR;
             meter (inL, inR, oL, oR);
         }
         first = false;
@@ -820,6 +1171,14 @@ public:
 private:
     bool bypassFading() const { return bypassMix < 1.0; }
 
+    // boost signal of a band; with Warm, the Low and Bottom bands go through the inductor
+    inline double boostOut (int c, int k, double d)
+    {
+        if (warmMix <= 0 || k >= 2) return d;
+        const double dr = warm[c].drive;
+        return d + (ind[c][k].tick (d * dr) / dr - d) * warmMix;
+    }
+
     void resetStates()
     {
         for (auto& c : par) for (auto& b : c) b.reset();
@@ -828,7 +1187,10 @@ private:
         for (auto& c : hpfB) for (auto& b : c) b.reset();
         for (auto& c : lpfB) for (auto& b : c) b.reset();
         for (auto& w : warm) w.reset();
+        for (auto& c : ind) for (auto& d : c) d.reset();
         for (auto& s : soloF) s.reset();
+        for (auto& k : kIn) k.reset();
+        for (auto& k : kOut) k.reset();
         gmIn = gmOut = 1e-6; gmGain = 1;
         for (auto& m : meterIn) m = 0;
         for (auto& m : meterOut) m = 0;
@@ -845,30 +1207,19 @@ private:
 
     void apply (const Params& q)
     {
+        const bool ready = tables != nullptr && tables->ready.load();
         if (first) { useMs = q.ms; msPending = false; msFade = 1; }
         else if (q.ms != useMs) msPending = true;          // switched in process(), under a short fade
         else if (msPending) msPending = false;             // toggled back before the fade ended
+        if (first) warmMix = q.warm ? 1.0 : 0.0;
+        else if (q.warm && warmMix <= 0)            // Warm comes on: start from a clean state
         {
-            const int li = std::clamp (q.lpf, 0, numLpf - 1);
-            if (li != lpfIdx)   // the fit near Nyquist is not free: only when the setting changes
-            {
-                lpfIdx = li;
-                for (int s = 0; s < 2; ++s)
-                {
-                    lpfCo[s] = (li > 0 && lpfTable()[li] < 0.46 * fs) ? lpfSection (lpfTable()[li], s, fs) : Coeffs {};
-                    if (! finite (lpfCo[s]) || ! stable (lpfCo[s])) lpfCo[s] = Coeffs {};
-                }
-            }
-            for (int s = 0; s < 2; ++s)
-            {
-                const bool on = ! lpfCo[s].isIdentity();
-                for (int c = 0; c < 2; ++c)
-                {
-                    auto& bd = lpfB[c][s];
-                    if (first) { bd.cur.c = on ? lpfCo[s] : Coeffs {}; bd.active = on; bd.fadeLeft = 0; }
-                    else bd.setTarget (lpfCo[s], on);
-                }
-            }
+            for (auto& w : warm) w.reset();
+            for (auto& c : ind) for (auto& d : c) d.reset();
+        }
+        {
+            const Pair& co = lpfCo[std::clamp (q.lpf, 0, numLpf - 1)];
+            for (auto& c : lpfB) put (c[0], co, ! co.isIdentity());
         }
         {
             const int hi = std::clamp (q.hpf, 0, numHpf - 1);
@@ -880,8 +1231,7 @@ private:
                 for (int c = 0; c < 2; ++c)
                 {
                     auto& bd = hpfB[c][s];
-                    if (first) { bd.cur.c = on ? co : Coeffs {}; bd.active = on; bd.fadeLeft = 0; }
-                    else bd.setTarget (co, on);
+                    put (bd, co, on);
                 }
             }
         }
@@ -891,14 +1241,15 @@ private:
             {
                 Coeffs co {};
                 if (ti != tiltZero)
-                    co = tableReady.load() ? tiltTable[ti][s] : fastDesign (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, tiltShelfQ);
+                    co = ready ? tables->tilt[ti][s]
+                       : first ? design (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, fs, tiltShelfQ)
+                       : fastDesign (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, tiltShelfQ);
                 if (! finite (co) || ! stable (co)) co = Coeffs {};
                 const bool on = ! co.isIdentity();
                 for (int c = 0; c < 2; ++c)
                 {
                     auto& bd = tiltB[c][s];
-                    if (first) { bd.cur.c = on ? co : Coeffs {}; bd.active = on; bd.fadeLeft = 0; }
-                    else bd.setTarget (co, on);
+                    put (bd, co, on);
                 }
             }
         }
@@ -914,33 +1265,29 @@ private:
                 const bool cut = cp.cut[b] && ! filter;
                 const double g = cut ? -gainTable()[gi] : gainTable()[gi];
                 const bool needs = cp.in[b] && (filter || g != 0);
-                Coeffs co {};
+                const bool warmShelf = q.warm && (k == Kind::lowShelf || k == Kind::highShelf);
+                Pair co {};
                 if (needs)
                 {
-                    if (tableReady.load()) co = table[b][(cp.sw[b] ? 1 : 0) + (cp.cut[b] ? 2 : 0)][fi][gi];
-                    else co = fastDesign (k, f, g, cp.sw[b], 0.62, true);
+                    if (ready) co = warmShelf ? tables->warmShelf[b == 0 ? 0 : 1][cut ? 1 : 0][fi][gi]
+                                              : tables->band[b][cp.sw[b] ? 1 : 0][cut ? 1 : 0][fi][gi];
+                    else if (first) co = designPair (k, f, g, cp.sw[b], fs, warmShelf ? shelfQWarm : shelfQClean, true);
+                    else co = fastDesign (k, f, g, cp.sw[b], warmShelf ? shelfQWarm : shelfQClean, true);
                 }
-                if (! finite (co) || ! stable (co)) co = Coeffs {};   // safety net: never let a bad section reach the audio
+                if (! usable (co)) co = Pair {};   // safety net: never let a bad section reach the audio
                 const bool on = needs && ! co.isIdentity();
                 const bool inSeries = filter || cut;
                 auto& toOn = inSeries ? ser[c][b] : par[c][b];
                 auto& toOff = inSeries ? par[c][b] : ser[c][b];
-                if (first)
-                {
-                    toOn.cur.c = on ? co : Coeffs {}; toOn.active = on; toOn.fadeLeft = 0;
-                    toOff.cur.c = Coeffs {}; toOff.active = false; toOff.fadeLeft = 0;
-                }
-                else
-                {
-                    toOn.setTarget (co, on);
-                    toOff.setTarget (Coeffs {}, false);   // fades out when the band changes side
-                }
+                put (toOn, co, on);
+                put (toOff, Pair {}, false);   // fades out when the band changes side
             }
         }
         // solo: band-pass listen around the soloed band
-        if (q.solo >= 0 && q.solo < numBands)
+        for (int c = 0; c < 2; ++c)
         {
-            const auto& cp = q.ch[0];
+            if (q.solo < 0 || q.solo >= numBands) { put (soloF[c], Pair {}, false); continue; }
+            const auto& cp = q.link ? q.ch[0] : q.ch[c];      // each channel listens at its own frequency
             const double f = freqTable (q.solo)[std::clamp (cp.freq[q.solo], 0, numFreq - 1)];
             Coeffs bp;
             const double w = 2 * pi * f;
@@ -951,12 +1298,14 @@ private:
                 const double Q = cp.sw[q.solo] ? 2.2 : 0.8;
                 bp = matchAnalog ({ 0, w / Q, 0, 1, w / Q, w * w }, fs, 2 * pi * std::min (f, 0.42 * fs));
             }
-            for (auto& s : soloF) if (s.c != bp) { s.c = bp; }
+            put (soloF[c], bp, true);
         }
-        for (auto& w : warm) w.setCal (warmCalTable()[std::clamp (q.warmCal, 0, numWarmCal - 1)]);
+        for (auto& w : warm) w.setCal (warmCalTable()[std::clamp (q.warmCal, 0, numWarmCal - 1)], first);
         outT = std::pow (10.0, q.outDb / 20.0);
         if (first) { outGain = outT; bypassMix = q.bypass ? 1.0 : 0.0; }
     }
+
+    void put (Band& b, const Pair& p2, bool on) { if (first) b.setNow (p2, on); else b.setTarget (p2, on); }
 
     Coeffs fastDesign (Kind k, double f, double g, bool narrow, double shelfQ = 0.62, bool slidingLow = false) const
     {
@@ -968,24 +1317,39 @@ private:
         if (mirror) { const Coeffs inv = invert (c); if (stable (inv)) return inv; }
         return mirror ? matchAnalog (analogFor (k, f, g, narrow, shelfQ), fs, 2 * pi * std::min (f, 0.42 * fs)) : c;
     }
-    void stopWorker() { stopFlag.store (true); if (worker.joinable()) worker.join(); stopFlag.store (false); }
 
-    Coeffs table[numBands][4][numFreq][numGain];
-    Coeffs tiltTable[numTilt][numTiltSec];
-    std::thread worker;
-    std::atomic<bool> tableReady { false }, stopFlag { false };
-
+    std::shared_ptr<Tables> tables;
     double fs = 48000;
     Params p;
-    Band par[2][numBands], ser[2][numBands], tiltB[2][numTiltSec], hpfB[2][2], lpfB[2][2];
-    Coeffs lpfCo[2];
-    int lpfIdx = -1;
-    Biquad soloF[2];
+    Band par[2][numBands], ser[2][numBands], tiltB[2][numTiltSec], hpfB[2][2], lpfB[2][1];
+    Pair lpfCo[numLpf];
+    Band soloF[2];
+    KWeight kIn[2], kOut[2];
     Warm warm[2];
+    Inductor ind[2][2];            // [channel][Low/Bottom]
     bool useMs = false, first = true, msPending = false;
     double msFade = 1, msStep = 0.004;
-    double gmIn = 1e-6, gmOut = 1e-6, gmGain = 1, gmCoef = 0.9999;
+    double gmIn = 1e-6, gmOut = 1e-6, gmGain = 1, gmCoef = 0.9999, gmSm = 0.9999;
+    double warmMix = 0, warmStep = 0.001, bypassStep = 0.001;
     double outGain = 1, outT = 1, smCoef = 0.999, bypassMix = 0;
     double meterIn[2] {}, meterOut[2] {};
 };
+
+inline void Tables::build (double fs)
+{
+    for (int ti = 0; ti < numTilt && ! stop.load(); ++ti)
+        for (int s = 0; s < numTiltSec; ++s)
+            tilt[ti][s] = design (Kind::highShelf, tiltFreqs()[s], tiltDb (ti) * tiltWeights()[s], false, fs, tiltShelfQ);
+    for (int b = 0; b < numBands; ++b)
+        for (int sw = 0; sw < 2; ++sw)
+            for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
+                row (band[b][sw][0][fi], band[b][sw][1][fi], Engine::kindFor (b, sw != 0), freqTable (b)[fi], sw != 0, fs, shelfQClean);
+    for (int s = 0; s < 2; ++s)
+        for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
+        {
+            const int b = s == 0 ? 0 : 4;
+            row (warmShelf[s][0][fi], warmShelf[s][1][fi], Engine::kindFor (b, false), freqTable (b)[fi], false, fs, shelfQWarm);
+        }
+    if (! stop.load()) ready.store (true);
+}
 } // namespace deq

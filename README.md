@@ -7,11 +7,20 @@ bouton Cut par bande, fréquences sur 11 positions.
 Topologie : les bandes en boost sont additionnées en parallèle (comme les passe-bandes actifs en parallèle du museq :
 deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut et les filtres passent en série,
 en miroir exact du boost.
-Warm (interrupteur) : étage de sortie suréchantillonné x4, limitation de slew et harmoniques classe A.
+Warm (interrupteur) : caractère d'EQ passif façon Manley Massive Passive. Étage de sortie suréchantillonné x4 :
+lampe (courbe asymétrique, H2 puis H3 quand on pousse) suivie d'une limitation de slew légère (atteinte vers 8 kHz à +18 dBu).
+Saturation d'inductance sur les boosts des bandes Low et Bottom (flux intégré, courbe sinus avec biais de magnétisation,
+d'après Airwindows Coils/Coils2, licence MIT) : propre sur les petits boosts, du poids sur les gros boosts de grave.
+Les shelves Low et High gagnent une légère bosse au-dessus du coude (environ 0,25 dB à 6 dB de boost), miroir exact en Cut.
+Le tout reste calibré par CAL (0 dBu) avec la barre de chauffe.
 Éteint et réglages au neutre, la sortie est identique au bit près. Gain match, Output, Link, bypass par bande, solo, A/B.
 
 Les filtres sont calculés par appariement de magnitude sur les prototypes analogiques : les courbes gardent leur forme
-jusqu'à Nyquist, sans écrasement dans l'aigu (shelf jusqu'à 35 kHz).
+jusqu'à Nyquist, sans écrasement dans l'aigu (shelf jusqu'à 35 kHz). Près de Nyquist, une bande utilise deux sections
+ajustées ensemble : moins de 0,05 dB d'écart avec l'analogique sur toutes les positions, à 44,1 / 48 / 96 kHz.
+Les changements de réglage (potards tournés vite, automation, Warm, Solo, Bypass) passent par des fondus de 20 ms, sans clic.
+Gain match compare la sonie avant et après l'EQ (pondération K, ITU-R BS.1770), pas le niveau RMS brut.
+Traitement 64 bits de bout en bout si l'hôte le propose (seul le FIR du Sub mixed phase reste en 32 bits).
 
 ## Compiler
 Chaque push lance GitHub Actions : Windows et macOS (universel) en VST3, validés par pluginval (niveau 10).
@@ -25,7 +34,7 @@ macOS : copier le `.vst3` dans `~/Library/Audio/Plug-Ins/VST3`, puis (plugin non
 `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Mastering\ EQ.vst3`
 
 ## Tests du moteur
-`c++ -O2 -std=c++17 -ISource tests/engine_test.cpp -o engine_test && ./engine_test`
+`c++ -O2 -std=c++17 -ISource tests/engine_test.cpp -o engine_test -pthread && ./engine_test`
 
 ## Police
-Inter (The Inter Project Authors), licence SIL Open Font License 1.1 : voir `Resources/fonts/OFL.txt`.
+Outfit (The Outfit Project Authors), licence SIL Open Font License 1.1 : voir `Resources/fonts/OFL.txt`.
