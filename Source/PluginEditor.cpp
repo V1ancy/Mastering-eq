@@ -286,7 +286,7 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
             const String bn = String::fromUTF8 (bandTitle[b]);
             const bool outer = (b == 0 || b == 4);
             setTip (gk, outer ? String::fromUTF8 ("Gain du shelf de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. En mode Filter, ce potard règle la résonance du filtre.")
-                              : String::fromUTF8 ("Gain de la cloche de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. La cloche se resserre quand le gain monte."));
+                              : String::fromUTF8 ("Gain de la cloche de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. Largeur fixe en boost ; en Cut, la cloche se resserre quand le gain monte."));
             setTip (fk, String::fromUTF8 ("Fréquence de la bande ") + bn + String::fromUTF8 (" : 11 positions choisies parmi les valeurs les plus utilisées."));
             setTip (*inBtn[c][b], String::fromUTF8 ("Active ou bypasse la bande ") + bn + ".");
             setTip (*cutBtn[c][b], String::fromUTF8 ("Cut : la bande atténue au lieu d'amplifier, en miroir exact. Les boosts s'additionnent en parallèle, les cuts passent en série."));

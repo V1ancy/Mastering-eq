@@ -1,7 +1,7 @@
 import os, sys
 from manlib import Manual
 
-m = Manual("Mastering EQ", "0.4.1",
+m = Manual("Mastering EQ", "0.4.2",
            "EQ de mastering musical à crans, deux canaux, inspiré de l'Elysia museq.",
            "VST3 (Windows, macOS).", accent="#2f5d46", header="#e3ece6")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -12,8 +12,10 @@ m.p("Mastering EQ est un égaliseur pensé pour le mastering et les bus : transp
     "valeurs utiles plutôt que de chercher au dixième de dB, et un réglage se rappelle facilement.")
 m.p("Il reprend l'ethos du museq : les bandes en boost sont additionnées en parallèle, comme des passe-bandes actifs. Deux "
     "boosts qui se chevauchent s'additionnent donc en amplitude, ce qui donne des courbes larges et naturelles. Les bandes "
-    "en Cut et les filtres passent en série, en miroir exact du boost. Les cloches se resserrent quand le gain monte (Q "
-    "proportionnel au gain), comme sur les EQ de mastering analogiques.")
+    "en Cut et les filtres passent en série.")
+m.p("En boost, les cloches gardent leur largeur à tous les gains, comme sur le museq : un gros boost reste ouvert et ne traîne "
+    "pas derrière la musique. En Cut, elles se resserrent quand le gain monte (Q proportionnel), pour retirer une zone sans "
+    "vider ce qui l'entoure.")
 m.note("Warm éteint et tous les réglages au neutre, la sortie est identique au bit près à l'entrée. Les courbes suivent "
        "leur modèle analogique à moins de 0,05 dB jusqu'à 20 kHz, même à 44,1 kHz, et un shelf peut agir jusqu'à 35 kHz.")
 m.p("Tourner vite un potard, automatiser un réglage ou enclencher Warm, Solo ou Bypass ne produit pas de clic : chaque "
@@ -49,8 +51,8 @@ m.p("Chaque bande a un potard de <b>gain</b>, un sélecteur de <b>fréquence</b>
     "bouton propre à la bande (<b>Narrow</b> ou <b>Filter</b>) et un bouton <b>In</b> qui la met en service ou hors "
     "service.")
 m.p("Le <b>gain</b> va de 0 à 15 dB sur 23 crans : par pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. Par défaut, une bande "
-    "amplifie. Le bouton <b>Cut</b> la fait atténuer à la place, en miroir exact : le même cran donne la même courbe, "
-    "inversée.")
+    "amplifie. Le bouton <b>Cut</b> la fait atténuer à la place, du même nombre de dB. Sur les shelves, c'est la courbe "
+    "inverse exacte ; sur les cloches, le Cut est plus serré que le boost.")
 m.table([
     ["Bande", "Type", "Fréquences (11 crans)", "Défaut"],
     ["Low", "Shelf grave, ou coupe-bas résonant (Filter)", "12, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200 Hz", "60 Hz"],
@@ -59,7 +61,8 @@ m.table([
     ["Top", "Cloche", "700 Hz, 1, 1,5, 2, 3, 4, 5, 7, 10, 12, 16 kHz", "5 kHz"],
     ["High", "Shelf aigu, ou coupe-haut résonant (Filter)", "2, 3, 5, 7, 10, 12, 14, 16, 20, 25, 35 kHz", "14 kHz"],
 ], [20, 48, 80, 22])
-m.p("<b>Narrow</b> (Bottom, Middle, Top) resserre la cloche, pour une correction ciblée plutôt qu'une couleur large.")
+m.p("<b>Narrow</b> (Bottom, Middle, Top) resserre la cloche, pour une correction ciblée plutôt qu'une couleur large. Il est volontairement plus "
+    "serré que celui du museq : environ 0,6 octave en boost, jusqu'à 0,4 en Cut.")
 m.p("<b>Filter</b> (Low et High) transforme le shelf en filtre coupe-bas (Low) ou coupe-haut (High) résonant. Le potard de "
     "gain règle alors la résonance du filtre au lieu d'un gain.")
 
@@ -152,6 +155,6 @@ m.h2("Garder une 808 nette")
 m.p("Avec Warm, préférez un petit boost sur Low ou Bottom : l'inductance colore surtout les gros. Pour encore plus de netteté, "
     "passez cal à −12 ou −15.")
 m.space(4)
-m.sm("Mastering EQ 0.4.1 — Dietcoke audio. Police Outfit (SIL Open Font License). Construit avec JUCE. Elysia, museq, Manley "
+m.sm("Mastering EQ 0.4.2 — Dietcoke audio. Police Outfit (SIL Open Font License). Construit avec JUCE. Elysia, museq, Manley "
      "et Massive Passive sont des marques de leurs propriétaires, sans affiliation.")
 m.build(sys.argv[1])

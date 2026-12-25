@@ -56,14 +56,29 @@ int main()
         CHECK (w3 < 1.25, "cuts deviate %.2f dB at %.0f", w3, fs);
     }
 
-    // 2. proportional Q: bandwidth narrows as gain rises
+    // 2. cuts: proportional Q, the width shrinks as the gain grows. boosts: it does not
     CHECK (bellQ (15, false) > bellQ (2, false) * 1.4, "proportional Q");
+    for (bool nar : { false, true })
+    {
+        auto width = [&] (double g) { double lo = 0, hi = 0; for (double x = -6; x < 6; x += 0.002) if (std::abs (analogDb (analogFor (Kind::bell, 1000, g, nar), 1000 * std::pow (2.0, x))) > std::abs (g) / 2) { if (lo == 0) lo = x; hi = x; } return hi - lo; };
+        std::printf ("%s: boost %.1f oct @3 dB, %.1f @15 dB | cut %.1f @3 dB, %.1f @15 dB\n", nar ? "narrow" : "wide", width (3), width (15), width (-3), width (-15));
+        CHECK (width (15) > 0.95 * width (3), "boost width must not shrink");
+        CHECK (width (-15) < 0.8 * width (-3), "cut width must shrink");
+    }
+    {   // how late the centre of a wide boost comes out: a quarter of what it was at +15 dB
+        Engine e; Params p; p.ch[0].gain[2] = 22; p.ch[0].freq[2] = 6; e.prepare (48000); e.waitForTable(); e.setParams (p);
+        std::vector<float> l (9600, 0.0f), r (9600, 0.0f); l[1000] = r[1000] = 0.001f; e.process (l.data(), r.data(), 9600);
+        auto ph = [&] (double f) { std::complex<double> s = 0; for (int i = 0; i < 9600; ++i) s += (double) l[(size_t) i] * std::polar (1.0, -2 * pi * f * (i - 1000 - Engine::latency()) / 48000.0); return std::arg (s); };
+        const double late = -(ph (1005) - ph (995)) / (2 * pi * 10) * 1000;
+        std::printf ("wide +15 dB @ 1 kHz: %.2f ms late at the centre\n", late);
+        CHECK (late < 0.2, "group delay %.2f", late);
+    }
     std::printf ("Q wide: %.2f @2 dB, %.2f @15 dB | narrow: %.2f @2 dB, %.2f @15 dB\n",
                  bellQ (2, false), bellQ (15, false), bellQ (2, true), bellQ (15, true));
 
     // 3. symmetry: cut is the mirror of boost
     {
-        const Coeffs up = design (Kind::bell, 1000, 6, false, 48000), dn = design (Kind::bell, 1000, -6, false, 48000);
+        const Coeffs up = design (Kind::bellCut, 1000, 6, false, 48000), dn = design (Kind::bell, 1000, -6, false, 48000);
         double worst = 0;
         for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (up.magDb (f, 48000) + dn.magDb (f, 48000)));
         CHECK (worst < 0.05, "boost/cut symmetry %.3f", worst);
@@ -127,7 +142,7 @@ int main()
         Params r; r.ch[0].gain[2] = 12; r.ch[0].freq[2] = 6;
         Params rc = r; rc.ch[0].cut[2] = true;
         Engine e3, e4; e3.prepare (48000); e4.prepare (48000); e3.waitForTable(); e4.waitForTable(); e3.setParams (r); e4.setParams (rc);
-        double worst = 0; for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (e3.responseDb (0, f) + e4.responseDb (0, f)));
+        double worst = 0; for (double f = 20; f < 20000; f *= 1.05) worst = std::max (worst, std::abs (f < 990 || f > 1010 ? 0.0 : e3.responseDb (0, f) + e4.responseDb (0, f)));
         CHECK (worst < 0.05, "single band boost/cut mirror %.3f", worst);
 
         // measured: parallel engine on a sine agrees with the computed response
@@ -412,7 +427,7 @@ int main()
         for (double fs : { 44100.0, 48000.0, 96000.0 })
         {
             auto t = Tables::get (fs); t->wait();
-            double bells = 0, shelves = 0, cuts = 0, mirror = 0, q = 0;
+            double bells = 0, shelves = 0, cuts = 0, mirror = 0, q = 0, bellCuts = 0;
             for (int b = 0; b < numBands; ++b) for (int sw = 0; sw < 2; ++sw) for (int fi = 0; fi < numFreq; ++fi) for (int gi = 1; gi < numGain; ++gi)
             {
                 const Kind k = Engine::kindFor (b, sw);
@@ -424,11 +439,12 @@ int main()
                     const double a = analogDb (h, f); if (a < -40) continue;
                     double& w = k == Kind::bell ? bells : (k == Kind::lowShelf || k == Kind::highShelf) ? shelves : cuts;
                     w = std::max (w, std::abs (a - up.magDb (f, fs)));
-                    if (k != Kind::lowCut && k != Kind::highCut) mirror = std::max (mirror, std::abs (up.magDb (f, fs) + dn.magDb (f, fs)));
+                    if (k == Kind::bell) bellCuts = std::max (bellCuts, std::abs (analogDb (analogFor (Kind::bellCut, freqTable (b)[fi], gainTable()[gi], sw), f) + dn.magDb (f, fs)));
+                    else if (k != Kind::lowCut && k != Kind::highCut) mirror = std::max (mirror, std::abs (up.magDb (f, fs) + dn.magDb (f, fs)));
                 }
             }
             std::printf ("tables %.0f: worst error, every knob position: bells %.3f, shelves %.3f, cuts %.3f dB; mirror %.4f dB; sharpest root Q %.1f\n", fs, bells, shelves, cuts, mirror, q);
-            CHECK (bells < 0.05, "bells %.3f", bells); CHECK (shelves < 0.3, "shelves %.3f", shelves); CHECK (cuts < 0.3, "cuts %.3f", cuts);
+            CHECK (bells < 0.05, "bells %.3f", bells); CHECK (bellCuts < 0.05, "bell cuts %.3f", bellCuts); CHECK (shelves < 0.3, "shelves %.3f", shelves); CHECK (cuts < 0.3, "cuts %.3f", cuts);
             CHECK (mirror < 0.001, "mirror %.4f", mirror);
         }
         auto clicks = [] (const char* name, Params p, auto&& change)

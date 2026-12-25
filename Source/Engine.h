@@ -7,7 +7,7 @@
 // Filters: analog prototypes turned into digital biquads by magnitude matching
 // (poles by matched-z, numerator fitted on |H|^2 at DC, Nyquist and a third point), so the
 // curves keep their analog shape up to Nyquist with no cramping (high shelf up to 35 kHz).
-// Bells use a proportional Q: wide at small gains, tighter as the gain grows.
+// Bells: boosts have a fixed width, cuts a proportional Q (wide at small gains, tighter as the gain grows).
 #pragma once
 
 #include <cmath>
@@ -298,9 +298,15 @@ inline std::vector<float> mixedPhaseIR (double fc, double fs)
     return out;
 }
 
-enum class Kind { lowShelf, highShelf, bell, lowCut, highCut };
+// bellCut: the boost whose exact inverse is the cut of a bell band (design only, never the kind of a band)
+enum class Kind { lowShelf, highShelf, bell, lowCut, highCut, bellCut };
 
-// Q of the bells: proportional to the gain, the tightening starts above ~3 dB
+// Boosts: the width does not follow the gain, so a big boost does not ring longer and longer behind the music.
+// Wide: constant-Q band-pass added to the direct sound, as on the museq (Q 0.5; written here as a peaking filter, hence
+// the / A). Narrow: our own, tighter than the museq's, 0.7 octave at half the gain whatever the gain.
+inline double bellBoostQ (double gainDb, bool narrow) { return narrow ? 2.2 : 0.5 / std::pow (10.0, std::abs (gainDb) / 40.0); }
+
+// Cuts: proportional to the gain, the tightening starts above ~3 dB
 inline double bellQ (double gainDb, bool narrow)
 {
     const double base = narrow ? 2.2 : 0.55;
@@ -328,6 +334,8 @@ inline double lowShelfCorner (double f0, double gainDb)
 // Off, the shelves keep Q 0.62 (no overshoot, museq-like).
 constexpr double shelfQClean = 0.62, shelfQWarm = 0.9;
 
+inline Kind inverseOf (Kind k) { return k == Kind::bell ? Kind::bellCut : k; }
+
 inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double shelfQ = 0.62, bool slidingLow = false)
 {
     if (slidingLow && k == Kind::lowShelf) f0 = lowShelfCorner (f0, gainDb);
@@ -335,7 +343,8 @@ inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double s
     const double A = std::pow (10.0, gainDb / 40.0), sA = std::sqrt (A);
     switch (k)
     {
-        case Kind::bell:      { const double Q = bellQ (gainDb, narrow); return { 1, A * w / Q, w * w, 1, w / (A * Q), w * w }; }
+        case Kind::bell:
+        case Kind::bellCut:   { const double Q = k == Kind::bellCut || gainDb < 0 ? bellQ (gainDb, narrow) : bellBoostQ (gainDb, narrow); return { 1, A * w / Q, w * w, 1, w / (A * Q), w * w }; }
         case Kind::lowShelf:  { const double Q = shelfQ; return { A, A * sA / Q * w, A * A * w * w, A, sA / Q * w, w * w }; }
         case Kind::highShelf: { const double Q = shelfQ; return { A * A, A * sA / Q * w, A * w * w, 1, sA / Q * w, A * w * w }; }
         case Kind::lowCut:    return { 1, 0, 0, 1, w / cutQ (gainDb), w * w };
@@ -447,8 +456,8 @@ inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs, 
 
     const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && gainDb < 0;
     const double g = mirror ? -gainDb : gainDb;
-    // the proportional Q follows |gain|, so the boost prototype with the same Q is the exact mirror
-    const Analog h = analogFor (k, f0, g, narrow, shelfQ, slidingLow);
+    // a cut is the exact inverse of a boost of the same width (for the bells, that width follows the gain)
+    const Analog h = analogFor (mirror ? inverseOf (k) : k, f0, g, narrow, shelfQ, slidingLow);
     const double fmax = std::min (20000.0, 0.45 * fs);
     const double fm = (slidingLow && k == Kind::lowShelf) ? lowShelfCorner (f0, g) : f0;
     Coeffs c = matchAnalog (h, fs, 2 * pi * std::min (fm, 0.42 * fs));
@@ -631,7 +640,7 @@ inline Pair designPair (Kind k, double f0, double gainDb, bool narrow, double fs
     if (k == Kind::highCut && f0 >= 0.98 * 0.5 * fs && gainDb <= 0) return {};
     const bool mirror = ! filter && gainDb < 0;
     const double g = mirror ? -gainDb : gainDb;
-    const Analog h = analogFor (k, f0, g, narrow, shelfQ, slidingLow);
+    const Analog h = analogFor (mirror ? inverseOf (k) : k, f0, g, narrow, shelfQ, slidingLow);
     const double fm = (slidingLow && k == Kind::lowShelf) ? lowShelfCorner (f0, g) : f0;
     const double fmax = std::min (20000.0, 0.45 * fs);
     Pair best = matchAnalog (h, fs, 2 * pi * std::min (fm, 0.42 * fs));
@@ -657,7 +666,7 @@ inline Pair designPair (Kind k, double f0, double gainDb, bool narrow, double fs
     }
     if (bestErr > 0.25)   // fall back on the single-section search if it does better
     {
-        const Coeffs c = design (k, f0, g, narrow, fs, shelfQ, slidingLow);
+        const Coeffs c = design (mirror ? inverseOf (k) : k, f0, g, narrow, fs, shelfQ, slidingLow);
         if (finite (c) && stable (c) && fitError (c, h, fs, fmax) < bestErr) best = c;
     }
     if (mirror)
@@ -1073,7 +1082,7 @@ private:
             const double g = (acmBand >= 0 && ! filter) ? acmGain (acmBand, ch, gainTable()[gi]) : gainTable()[gi];
             boost[gi] = designPair (k, f0, g, sw, fs, shelfQ, true, gi > 1 ? &boost[gi - 1] : nullptr);
             if (filter) { cut[gi] = boost[gi]; continue; }
-            cut[gi] = boost[gi].isIdentity() ? Pair {} : invert (boost[gi]);
+            cut[gi] = k == Kind::bell ? designPair (k, f0, -g, sw, fs, shelfQ, true) : boost[gi].isIdentity() ? Pair {} : invert (boost[gi]);
             if (! usable (cut[gi])) cut[gi] = designPair (k, f0, -g, sw, fs, shelfQ, true);
         }
     }
@@ -1444,7 +1453,7 @@ private:
         if ((k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g == 0) return {};
         if (k == Kind::highCut && f >= 0.49 * fs && g <= 0) return {};
         const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g < 0;
-        const Coeffs c = matchAnalog (analogFor (k, f, mirror ? -g : g, narrow, shelfQ), fs, 2 * pi * std::min (f, 0.42 * fs));
+        const Coeffs c = matchAnalog (analogFor (mirror ? inverseOf (k) : k, f, mirror ? -g : g, narrow, shelfQ), fs, 2 * pi * std::min (f, 0.42 * fs));
         if (mirror) { const Coeffs inv = invert (c); if (stable (inv)) return inv; }
         return mirror ? matchAnalog (analogFor (k, f, g, narrow, shelfQ), fs, 2 * pi * std::min (f, 0.42 * fs)) : c;
     }
