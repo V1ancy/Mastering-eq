@@ -29,6 +29,10 @@ Les changements de réglage (potards tournés vite, automation, Warm, Solo, Bypa
 Gain match compare la sonie avant et après l'EQ (pondération K, ITU-R BS.1770), pas le niveau RMS brut.
 Traitement 64 bits de bout en bout si l'hôte le propose (seul le FIR du Sub mixed phase reste en 32 bits).
 
+## Télécharger
+
+Dernière version vérifiée (liens fixes) : [MasteringEQ Windows](https://github.com/V1ancy/Mastering-eq/releases/latest/download/MasteringEQ-Windows.zip), [MasteringEQ Mac](https://github.com/V1ancy/Mastering-eq/releases/latest/download/MasteringEQ-Mac.zip), [manuel](https://github.com/V1ancy/Mastering-eq/releases/latest/download/MasteringEQ_Manuel.pdf).
+
 ## Compiler
 Chaque push lance GitHub Actions : Windows et macOS (universel) en VST3, validés par pluginval (niveau 10).
 Les fichiers sont dans l'onglet Actions > le dernier build > Artifacts.
