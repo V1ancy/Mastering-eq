@@ -91,6 +91,30 @@ void StepBar::setup()
     setMouseDragSensitivity (220);
 }
 
+// The parameter keeps its order (0 = off, then low to high frequencies), so sessions and automation do not change: only the bar
+// is laid out as on a spectrum, lowest frequency on the left, off at the right end.
+void StepBar::startFromRight()
+{
+    fromRight = true;
+    const double last = getMaximum();
+    auto toValue = [last] (double, double, double p) { const double v = p * last; return v > last - 0.5 ? 0.0 : std::floor (v + 0.5) + 1.0; };
+    auto toPos = [last] (double, double, double v) { return v < 0.5 ? 1.0 : (v - 1.0) / last; };
+    auto snap = [last] (double, double, double v) { return jlimit (0.0, last, std::round (v)); };
+    const double now = getValue();
+    setNormalisableRange (NormalisableRange<double> (0.0, last, toValue, toPos, snap));
+    setValue (now, dontSendNotification);
+}
+
+void StepBar::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
+{
+    if (! fromRight) { Slider::mouseWheelMove (e, w); return; }
+    const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY;
+    if (std::abs (d) < 1.0e-4f || e.mods.isAnyMouseButtonDown()) return;
+    const double step = (d > 0) != w.isReversed ? 1.0 : -1.0;
+    const ScopedDragNotification gesture (*this);
+    setValue (proportionOfLengthToValue (jlimit (0.0, 1.0, valueToProportionOfLength (getValue()) + step / getMaximum())), sendNotificationSync);
+}
+
 void StepBar::paint (Graphics& g)
 {
     const float W = (float) getWidth(), x0 = 14.0f, x1 = W - 14.0f;
@@ -116,7 +140,7 @@ void StepBar::paint (Graphics& g)
     g.setColour (ui::ink.withAlpha (0.18f));
     g.drawRoundedRectangle (slot.reduced (0.5f), 8.5f, 1.0f);
 
-    const float tx = x0 + (x1 - x0) * pos, from = centreTick ? (x0 + x1) * 0.5f : x0 - 5.0f;
+    const float tx = x0 + (x1 - x0) * pos, from = centreTick ? (x0 + x1) * 0.5f : fromRight ? x1 + 5.0f : x0 - 5.0f;
     if (std::abs (tx - from) > 6.0f)
     {
         g.setColour (Colours::white);
@@ -150,7 +174,8 @@ void FaceButton::paintButton (Graphics& g, bool hover, bool)
         g.setColour (isOn ? led : Colour (0xff6f8f62));   g.fillEllipse (ui::disc (c, 12.0f));
         ColourGradient dome (Colour (hover ? 0xff86a28d : 0xff6f8a76), c.x - 1.5f, c.y - 4.0f, Colour (0xff2f4a39), c.x + 5.0f, c.y + 5.0f, true);
         g.setGradientFill (dome); g.fillEllipse (ui::disc (c, 9.0f));
-        if (! symbol.isEmpty()) ui::drawSymbol (g, symbol, { 46.0f, c.y }, 26.0f, ui::ink, 1.6f);
+        const auto& s = isOn && ! symbolOn.isEmpty() ? symbolOn : symbol;
+        if (! s.isEmpty()) ui::drawSymbol (g, s, { 46.0f, c.y }, 26.0f, ui::ink, 1.6f);
         return;
     }
     if (kind == icon)
@@ -244,9 +269,7 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
                 const int src = srcChannel (c);
                 const int gi = (int) param (ids::gain (src, b));
                 const double g = deq::gainTable()[jlimit (0, deq::numGain - 1, gi)];
-                const bool filter = (b == 0 || b == 4) && param (ids::sw (src, b)) > 0.5f;
                 const bool cut = param (ids::cut (src, b)) > 0.5f;
-                if (filter) return std::make_pair (g == 0 ? String::fromUTF8 ("Réso") : utf (deq::gainLabel (g)), String (g == 0 ? "0" : "dB réso"));
                 return std::make_pair (utf (deq::gainLabel (cut ? -g : g)), String ("dB"));
             };
             addAndMakeVisible (gk);
@@ -271,7 +294,8 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
 
             inBtn[c][b] = std::make_unique<FaceButton> (FaceButton::ring);
             cutBtn[c][b] = std::make_unique<FaceButton> (FaceButton::ring, ui::symCut(), ui::coral);
-            swBtn[c][b] = std::make_unique<FaceButton> (FaceButton::ring, b == 0 ? ui::symLowCut() : b == 4 ? ui::symHighCut() : ui::symNarrow(), ui::coral);
+            swBtn[c][b] = std::make_unique<FaceButton> (FaceButton::ring, b == 0 ? ui::symLowShelf() : b == 4 ? ui::symHighShelf() : ui::symNarrow(), ui::coral);
+            if (b == 0 || b == 4) swBtn[c][b]->symbolOn = ui::symBell();
             soloBtn[c][b] = std::make_unique<FaceButton> (FaceButton::icon, ui::symSolo(), ui::solo);
             for (auto* bt : { inBtn[c][b].get(), cutBtn[c][b].get(), swBtn[c][b].get(), soloBtn[c][b].get() }) addAndMakeVisible (*bt);
             swBtn[c][b]->onStateChange = [&gk] { gk.repaint(); };
@@ -285,12 +309,12 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
 
             const String bn = String::fromUTF8 (bandTitle[b]);
             const bool outer = (b == 0 || b == 4);
-            setTip (gk, outer ? String::fromUTF8 ("Gain du shelf de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. En mode Filter, ce potard règle la résonance du filtre.")
+            setTip (gk, outer ? String::fromUTF8 ("Gain de la bande de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB.")
                               : String::fromUTF8 ("Gain de la cloche de 0 à 15 dB : pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. Largeur fixe en boost ; en Cut, la cloche se resserre quand le gain monte."));
             setTip (fk, String::fromUTF8 ("Fréquence de la bande ") + bn + String::fromUTF8 (" : 11 positions choisies parmi les valeurs les plus utilisées."));
             setTip (*inBtn[c][b], String::fromUTF8 ("Active ou bypasse la bande ") + bn + ".");
-            setTip (*cutBtn[c][b], String::fromUTF8 ("Cut : la bande atténue au lieu d'amplifier, en miroir exact. Les boosts s'additionnent en parallèle, les cuts passent en série."));
-            setTip (*swBtn[c][b], outer ? String::fromUTF8 ("Filter : transforme le shelf en filtre coupe-") + (b == 0 ? "bas" : "haut") + String::fromUTF8 (" résonant.")
+            setTip (*cutBtn[c][b], String::fromUTF8 ("Cut : la bande atténue au lieu d'amplifier. Les boosts s'additionnent en parallèle, les cuts passent en série."));
+            setTip (*swBtn[c][b], outer ? String::fromUTF8 ("Shelf ou cloche : le dessin montre la forme en cours. Shelf : tout ce qui est ") + String::fromUTF8 (b == 0 ? "sous" : "au-dessus de") + String::fromUTF8 (" la fréquence. Cloche : large, autour de la fréquence.")
                                         : String::fromUTF8 ("Narrow : cloche plus serrée pour une correction ciblée."));
             setTip (*soloBtn[c][b], String::fromUTF8 ("Écoute seule la zone de fréquences de la bande ") + bn + ".");
         }
@@ -324,13 +348,14 @@ MasteringEqView::MasteringEqView (MasteringEqProcessor& p) : proc (p)
     for (auto* b : { &hpfBar, &lpfBar }) { addAndMakeVisible (*b); b->onValueChange = [b] { b->repaint(); }; }
     hpfAtt = std::make_unique<SliderAtt> (proc.apvts, "hpf", hpfBar);
     lpfAtt = std::make_unique<SliderAtt> (proc.apvts, "lpf", lpfBar);
+    lpfBar.startFromRight();
     hpfBar.setDoubleClickReturnValue (true, 0);
     addAndMakeVisible (subMixBtn);
     subMixAtt = std::make_unique<ButtonAtt> (proc.apvts, "submix", subMixBtn);
     setTip (subMixBtn, String::fromUTF8 ("Phase mixte pour le SUB : annule la rotation de phase du coupe-bas au-dessus de 50 Hz (le grave de la 808 reste calé sur ses harmoniques). Ajoute environ 85 ms de latence, compensée par le DAW."));
     lpfBar.setDoubleClickReturnValue (true, 0);
     setTip (hpfBar, String::fromUTF8 ("Coupe-bas infrasonique, en tout début de chaîne : Off ou de 8 à 30 Hz (point à −3 dB), pente fixe de 24 dB/octave, sans latence. Retire l'inaudible qui mange la marge du limiteur."));
-    setTip (lpfBar, String::fromUTF8 ("Coupe-haut ultrasonique, en fin d'EQ avant le Warm : Off ou de 16 à 30 kHz (point à −3 dB), 24 dB/octave. Les réglages au-delà de ce que permet la fréquence d'échantillonnage restent inactifs."));
+    setTip (lpfBar, String::fromUTF8 ("Coupe-haut ultrasonique, en fin d'EQ avant le Warm : off à droite, puis de 30 à 16 kHz vers la gauche (point à −3 dB), 24 dB/octave. Les réglages au-delà de ce que permet la fréquence d'échantillonnage restent inactifs."));
     setTip (tiltBar, String::fromUTF8 ("Tilt à pente linéaire : à droite plus clair, à gauche plus chaud, par pas de 0,5 dB (+6 = environ 1 dB/octave). Pas de pivot à choisir, la courbe revient à plat sous 40 Hz et au-dessus de 16 kHz. Passe par le Warm."));
 
     for (auto* b : { &warmBtn, &msBtn, &linkBtn, &matchBtn }) addAndMakeVisible (*b);

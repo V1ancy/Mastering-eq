@@ -127,8 +127,9 @@ inline juce::Path knobSymbol (const char* inside)   // museq idea: a small knob 
 }
 inline juce::Path symCut()    { return knobSymbol ("M9.2 12L14.8 12"); }
 inline juce::Path symNarrow() { return knobSymbol ("M8.6 14.4C11.2 14.4 10.9 8.9 12 8.9C13.1 8.9 12.8 14.4 15.4 14.4"); }
-inline juce::Path symLowCut() { return knobSymbol ("M8.6 14.6C11.2 14.4 10.8 10 15.2 9.7"); }
-inline juce::Path symHighCut(){ return knobSymbol ("M8.8 9.7C13.2 10 12.8 14.4 15.4 14.6"); }
+inline juce::Path symHighShelf() { return knobSymbol ("M7.9 14.2L9.6 14.2C12.2 14.2 11.8 9.8 14.4 9.8L16.1 9.8"); }
+inline juce::Path symLowShelf()  { return knobSymbol ("M7.9 9.8L9.6 9.8C12.2 9.8 11.8 14.2 14.4 14.2L16.1 14.2"); }
+inline juce::Path symBell()   { return knobSymbol ("M7.6 13.8C8.8 13 9.8 9.9 12 9.9C14.2 9.9 15.2 13 16.4 13.8"); }
 inline juce::Path symSolo()   { return svg ("M5 15L5 13A7 6.8 0 0 1 19 13L19 15M5 14L7.6 14L7.6 18.4L5 18.4ZM16.4 14L19 14L19 18.4L16.4 18.4Z"); }
 inline juce::Path symLink()   { return svg ("M10.5 8.5L8 8.5A3.5 3.5 0 0 0 8 15.5L10.5 15.5M13.5 8.5L16 8.5A3.5 3.5 0 0 1 16 15.5L13.5 15.5M9 12L15 12"); }
 inline juce::Path symMatch()  { return svg ("M5 18L5 7M19 18L19 7M9.5 10.5L14.5 10.5M9.5 14.5L14.5 14.5"); }

@@ -32,7 +32,7 @@ int main()
     // 1. curves match the analog prototypes, every step, at 44.1 / 48 / 96 kHz
     for (double fs : { 44100.0, 48000.0, 96000.0 })
     {
-        double w1 = 0, w2 = 0, w3 = 0;
+        double w1 = 0, w2 = 0;
         for (int b = 0; b < numBands; ++b)
             for (int fi = 0; fi < numFreq; ++fi)
                 for (int gi : { 1, 3, 6, 10, 14, 16, 19, 22 })
@@ -40,20 +40,16 @@ int main()
                       for (int sign : { 1, -1 })
                     {
                         const Kind k = Engine::kindFor (b, sw);
-                        if ((k == Kind::lowCut || k == Kind::highCut) && sign < 0) continue;
                         const double f0 = freqTable (b)[fi], g = sign * gainTable()[gi];
-                        if (k == Kind::highCut && f0 > 0.45 * fs) continue;
                         const double fmax = (k == Kind::highShelf && f0 > 0.4 * fs) ? 16000 : 20000;
-                        const double d = worstDev (k, f0, g, sw, fs, fmax);
+                        const double d = worstDev (k, f0, g, Engine::narrowFor (b, sw), fs, fmax);
                         if (k == Kind::bell) w1 = std::max (w1, d);
-                        else if (k == Kind::lowShelf || k == Kind::highShelf) w2 = std::max (w2, d);
-                        else w3 = std::max (w3, d);
+                        else w2 = std::max (w2, d);
                         if (d > 1.0) std::printf ("  dev %.2f dB  fs %.0f band %d f %.0f g %.1f sw %d\n", d, fs, b, f0, g, sw);
                     }
-        std::printf ("fs %.0f: worst deviation bells %.3f dB, shelves %.3f dB, cuts %.3f dB\n", fs, w1, w2, w3);
+        std::printf ("fs %.0f: worst deviation bells %.3f dB, shelves %.3f dB\n", fs, w1, w2);
         CHECK (w1 < 1.25, "bells deviate %.2f dB at %.0f", w1, fs);
         CHECK (w2 < 1.0, "shelves deviate %.2f dB at %.0f", w2, fs);
-        CHECK (w3 < 1.25, "cuts deviate %.2f dB at %.0f", w3, fs);
     }
 
     // 2. cuts: proportional Q, the width shrinks as the gain grows. boosts: it does not
@@ -84,12 +80,17 @@ int main()
         CHECK (worst < 0.05, "boost/cut symmetry %.3f", worst);
     }
 
-    // 4. resonant cut: peak of about +15 dB at full resonance, gentle at minimum
+    // 4. Low and High as bells: centred on the chosen frequency, back to flat on both sides (a shelf stays up on one)
+    for (int b : { 0, 4 })
     {
-        const Coeffs c = design (Kind::lowCut, 60, 15, false, 48000);
-        double pk = -100; for (double f = 20; f < 500; f *= 1.01) pk = std::max (pk, c.magDb (f, 48000));
-        std::printf ("low cut 60 Hz full resonance peak: %.1f dB\n", pk);
-        CHECK (pk > 12 && pk < 17, "cut resonance peak %.1f", pk);
+        Engine e, sh; Params p; p.ch[0].gain[b] = 12; p.ch[0].freq[b] = b == 0 ? 6 : 3;      // +6 dB, 80 Hz / 7 kHz
+        Params q = p; p.ch[0].sw[b] = true;
+        e.prepare (96000); sh.prepare (96000); e.waitForTable(); e.setParams (p); sh.setParams (q);
+        const double f0 = freqTable (b)[p.ch[0].freq[b]], far = b == 0 ? 10 : 45000;
+        std::printf ("%s bell: %.2f dB at %.0f Hz, %.2f dB far out (shelf: %.2f)\n", b == 0 ? "low" : "high", e.responseDb (0, f0), f0, e.responseDb (0, far), sh.responseDb (0, far));
+        CHECK (std::abs (e.responseDb (0, f0) - 6) < 0.05, "bell centre %.2f", e.responseDb (0, f0));
+        CHECK (e.responseDb (0, far) < 1.2 && sh.responseDb (0, far) > 5, "bell comes back to flat: %.2f", e.responseDb (0, far));
+        CHECK (! Engine::narrowFor (b, true), "outer bells stay wide");
     }
 
     // 5. neutral settings are bit transparent
@@ -427,24 +428,24 @@ int main()
         for (double fs : { 44100.0, 48000.0, 96000.0 })
         {
             auto t = Tables::get (fs); t->wait();
-            double bells = 0, shelves = 0, cuts = 0, mirror = 0, q = 0, bellCuts = 0;
+            double bells = 0, shelves = 0, mirror = 0, q = 0, bellCuts = 0;
             for (int b = 0; b < numBands; ++b) for (int sw = 0; sw < 2; ++sw) for (int fi = 0; fi < numFreq; ++fi) for (int gi = 1; gi < numGain; ++gi)
             {
                 const Kind k = Engine::kindFor (b, sw);
-                const Analog h = analogFor (k, freqTable (b)[fi], gainTable()[gi], sw, shelfQClean, true);
+                const Analog h = analogFor (k, freqTable (b)[fi], gainTable()[gi], Engine::narrowFor (b, sw), shelfQClean, true);
                 const Pair& up = t->band[b][sw][0][fi][gi]; const Pair& dn = t->band[b][sw][1][fi][gi];
                 q = std::max (q, sharpest (up));
                 for (double f = 20; f <= std::min (20000.0, 0.45 * fs); f *= 1.008)
                 {
                     const double a = analogDb (h, f); if (a < -40) continue;
-                    double& w = k == Kind::bell ? bells : (k == Kind::lowShelf || k == Kind::highShelf) ? shelves : cuts;
+                    double& w = k == Kind::bell ? bells : shelves;
                     w = std::max (w, std::abs (a - up.magDb (f, fs)));
-                    if (k == Kind::bell) bellCuts = std::max (bellCuts, std::abs (analogDb (analogFor (Kind::bellCut, freqTable (b)[fi], gainTable()[gi], sw), f) + dn.magDb (f, fs)));
-                    else if (k != Kind::lowCut && k != Kind::highCut) mirror = std::max (mirror, std::abs (up.magDb (f, fs) + dn.magDb (f, fs)));
+                    if (k == Kind::bell) bellCuts = std::max (bellCuts, std::abs (analogDb (analogFor (Kind::bellCut, freqTable (b)[fi], gainTable()[gi], Engine::narrowFor (b, sw)), f) + dn.magDb (f, fs)));
+                    else mirror = std::max (mirror, std::abs (up.magDb (f, fs) + dn.magDb (f, fs)));
                 }
             }
-            std::printf ("tables %.0f: worst error, every knob position: bells %.3f, shelves %.3f, cuts %.3f dB; mirror %.4f dB; sharpest root Q %.1f\n", fs, bells, shelves, cuts, mirror, q);
-            CHECK (bells < 0.05, "bells %.3f", bells); CHECK (bellCuts < 0.05, "bell cuts %.3f", bellCuts); CHECK (shelves < 0.3, "shelves %.3f", shelves); CHECK (cuts < 0.3, "cuts %.3f", cuts);
+            std::printf ("tables %.0f: worst error, every knob position: bells %.3f, shelves %.3f dB; mirror %.4f dB; sharpest root Q %.1f\n", fs, bells, shelves, mirror, q);
+            CHECK (bells < 0.05, "bells %.3f", bells); CHECK (bellCuts < 0.05, "bell cuts %.3f", bellCuts); CHECK (shelves < 0.3, "shelves %.3f", shelves);
             CHECK (mirror < 0.001, "mirror %.4f", mirror);
         }
         auto clicks = [] (const char* name, Params p, auto&& change)

@@ -27,7 +27,9 @@ public:
     void paint (juce::Graphics&) override;
     std::function<juce::String()> readout;
     juce::String name;
-    bool centreTick;
+    bool centreTick, fromRight = false;   // fromRight: 0 sits at the right end and the bar fills towards the left
+    void startFromRight();                // call once the attachment has set the range
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 private:
     void setup();
 };
@@ -40,7 +42,7 @@ public:
     explicit FaceButton (Kind k, juce::Path sym = {}, juce::Colour c = juce::Colours::white, const juce::String& text = {});
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
     Kind kind;
-    juce::Path symbol;
+    juce::Path symbol, symbolOn;          // symbolOn: drawn instead when the button is on (shape of Low and High)
     juce::Colour led;
     juce::String extra;                   // small text after the symbol (gain match value)
 };

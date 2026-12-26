@@ -9,7 +9,8 @@ namespace ids
 inline juce::String gain (int c, int b) { return "g" + juce::String (c) + juce::String (b); }
 inline juce::String freq (int c, int b) { return "f" + juce::String (c) + juce::String (b); }
 inline juce::String in (int c, int b)   { return "in" + juce::String (c) + juce::String (b); }
-inline juce::String sw (int c, int b)   { return "sw" + juce::String (c) + juce::String (b); }
+// Low and High: bell instead of shelf (a new ID: up to 0.4.2 "sw00" and "sw04" were resonant cuts). Others: narrow
+inline juce::String sw (int c, int b)   { return (b == 0 || b == 4 ? "bell" : "sw") + juce::String (c) + juce::String (b); }
 inline juce::String cut (int c, int b)  { return "cut" + juce::String (c) + juce::String (b); }
 }
 
@@ -70,6 +71,7 @@ private:
         P link {}, ms {}, warm {}, warmCal {}, match {}, bypass {}, solo {}, out {}, tilt {}, hpf {}, lpf {}, subMix {};
     } prm;
     void handleAsyncUpdate() override;   // SUB mixed phase: IR design + latency, on the message thread
+    static void convertOldFilters (juce::ValueTree&);
     static juce::AudioBuffer<float> designMixedPhaseIR (int hpfIndex, double sampleRate);
     void installMixedPhaseIR (juce::AudioBuffer<float>&&, int hpfIndex);
     void collectMixedPhaseIR();

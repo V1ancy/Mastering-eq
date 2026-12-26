@@ -39,11 +39,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout MasteringEqProcessor::create
             StringArray freqs;
             for (int i = 0; i < deq::numFreq; ++i) freqs.add (String::fromUTF8 (deq::freqLabelLong (deq::freqTable (b)[i]).c_str()));
             const String n = String (chanName[c]) + " " + bandName[b];
-            const String swName = (b == 0 || b == 4) ? " Filter" : " Narrow";
+            const String swName = (b == 0 || b == 4) ? " Bell" : " Narrow";
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::gain (c, b), 1 }, n + " Gain", gains, deq::gainZero));
             layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ids::freq (c, b), 1 }, n + " Freq", freqs, deq::freqDefault[b]));
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::in (c, b), 1 }, n + " In", true));
-            layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::sw (c, b), 1 }, n + swName, false));
+            layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::sw (c, b), b == 0 || b == 4 ? 2 : 1 }, n + swName, false));
             layout.add (std::make_unique<AudioParameterBool> (ParameterID { ids::cut (c, b), 1 }, n + " Cut", false));
         }
 
@@ -247,7 +247,37 @@ void MasteringEqProcessor::setStateInformation (const void* data, int size)
         {
             auto state = juce::ValueTree::fromXml (*xml);
             uiScale = juce::jlimit (0.6f, 1.6f, (float) (double) state.getProperty ("editorScale", 1.0));
+            convertOldFilters (state);
             apvts.replaceState (state);
+        }
+}
+
+// Up to 0.4.2, Low and High could turn into resonant cuts. A session that used one opens with that band switched off (its gain was
+// a resonance, it must not come back as a boost); when Sub or Ultra has the same frequency, it takes over.
+void MasteringEqProcessor::convertOldFilters (juce::ValueTree& state)
+{
+    auto find = [&] (const juce::String& id) { return state.getChildWithProperty ("id", id); };
+    auto get = [&] (const juce::String& id, double fallback) { auto t = find (id); return t.isValid() ? (double) t.getProperty ("value", fallback) : fallback; };
+    auto put = [&] (const juce::String& id, double v)
+    {
+        auto t = find (id);
+        if (! t.isValid()) { t = juce::ValueTree ("PARAM"); t.setProperty ("id", id, nullptr); state.appendChild (t, nullptr); }
+        t.setProperty ("value", v, nullptr);
+    };
+    if (find (ids::sw (0, 0)).isValid()) return;
+    const int channels = get ("link", 1) > 0.5 ? 1 : 2;
+    for (int c = 0; c < 2; ++c)
+        for (int b : { 0, 4 })
+        {
+            if (get ("sw" + juce::String (c) + juce::String (b), 0) < 0.5) continue;
+            const bool heard = c < channels && get (ids::in (c, b), 1) > 0.5;
+            put (ids::in (c, b), 0);
+            if (! heard) continue;
+            const double f = deq::freqTable (b)[juce::jlimit (0, deq::numFreq - 1, (int) get (ids::freq (c, b), deq::freqDefault[b]))];
+            const juce::String bar = b == 0 ? "hpf" : "lpf";
+            const double* t = b == 0 ? deq::hpfTable() : deq::lpfTable();
+            for (int i = 1; i < (b == 0 ? deq::numHpf : deq::numLpf); ++i)
+                if (juce::exactlyEqual (t[i], f) && get (bar, 0) < 0.5) put (bar, i);
         }
 }
 
@@ -290,9 +320,9 @@ void MasteringEqProcessor::applyPreset (int index)
     {
         case 1: band (4, 3, 8); band (0, 1, 2); band (2, 1, 6, true); break;                    // air +1.5 @20k, +0.5 @30 Hz, -0.5 @1k
         case 2: band (0, 2, 5); band (3, 2, 4); band (2, 1, 3, true); set ("warm", 1); break;   // bus: +1 @60, +1 @3k, -0.5 @400, warm
-        case 3: band (1, 2, 6, true); band (3, 4, 6); band (4, 3, 5); band (0, 0, 3, false, true); break; // voice: -1 @150, +2 @5k, +1.5 @12k, low cut 40 Hz
+        case 3: band (1, 2, 6, true); band (3, 4, 6); band (4, 3, 5); set ("hpf", 8); break;               // voice: -1 @150, +2 @5k, +1.5 @12k, sub 30 Hz
         case 4: band (0, 4, 4); band (1, 2, 7, true); break;                                    // +2 @50, -1 @200
-        case 5: band (0, 0, 2, false, true); break;                                             // clean low cut 30 Hz
+        case 5: set ("hpf", 8); break;                                                          // clean low cut 30 Hz
         case 6: band (1, 4, 8, true, true); band (2, 2, 3, true); break;                        // narrow -2 @250, -1 @400
         default: break;
     }

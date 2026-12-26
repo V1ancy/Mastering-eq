@@ -1,7 +1,7 @@
 import os, sys
 from manlib import Manual
 
-m = Manual("Mastering EQ", "0.4.2",
+m = Manual("Mastering EQ", "0.5.0",
            "EQ de mastering musical à crans, deux canaux, inspiré de l'Elysia museq.",
            "VST3 (Windows, macOS).", accent="#2f5d46", header="#e3ece6")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -12,7 +12,7 @@ m.p("Mastering EQ est un égaliseur pensé pour le mastering et les bus : transp
     "valeurs utiles plutôt que de chercher au dixième de dB, et un réglage se rappelle facilement.")
 m.p("Il reprend l'ethos du museq : les bandes en boost sont additionnées en parallèle, comme des passe-bandes actifs. Deux "
     "boosts qui se chevauchent s'additionnent donc en amplitude, ce qui donne des courbes larges et naturelles. Les bandes "
-    "en Cut et les filtres passent en série.")
+    "en Cut passent en série.")
 m.p("En boost, les cloches gardent leur largeur à tous les gains, comme sur le museq : un gros boost reste ouvert et ne traîne "
     "pas derrière la musique. En Cut, elles se resserrent quand le gain monte (Q proportionnel), pour retirer une zone sans "
     "vider ce qui l'entoure.")
@@ -25,7 +25,7 @@ m.install("Mastering EQ")
 
 m.h1("3. L'interface")
 m.image(os.path.join(HERE, "facade.jpg"), 1985, 660,
-        "La façade, avec Warm et Gain match allumés. Middle est en Cut : son témoin et son repère de gain sont rouges.")
+        "La façade, avec Warm et Gain match allumés. Middle est en Cut : son témoin et son repère de gain sont rouges. High est en cloche.")
 m.space(6)
 m.p("La façade présente <b>deux canaux côte à côte</b>, L et R, ou Mid et Side en mode M/S. Chaque canal a cinq bandes, du "
     "grave à l'aigu : <b>low</b>, <b>bottom</b>, <b>middle</b>, <b>top</b> et <b>high</b>. En haut, trois barres règlent le "
@@ -35,7 +35,7 @@ m.table([
     ["Sur la façade", "Fonction"],
     ["Bouton à gauche du nom", "In : met la bande en service (allumé) ou hors service"],
     ["Casque", "Solo : écoute seule la zone de la bande"],
-    ["Pente (low et high)", "Filter : transforme le shelf en filtre"],
+    ["Pente ou cloche (low et high)", "Forme de la bande : shelf ou cloche ; le dessin montre la forme en cours"],
     ["Pic (bottom, middle, top)", "Narrow : cloche plus serrée"],
     ["Signe moins", "Cut : la bande atténue au lieu d'amplifier"],
     ["φ, à droite de sub", "Phase mixte du coupe-bas sub"],
@@ -48,23 +48,25 @@ m.p("Survolez un réglage pour afficher son aide en haut de la façade ; le bout
 
 m.h1("4. Les bandes")
 m.p("Chaque bande a un potard de <b>gain</b>, un sélecteur de <b>fréquence</b> à 11 positions, un bouton <b>Cut</b>, un "
-    "bouton propre à la bande (<b>Narrow</b> ou <b>Filter</b>) et un bouton <b>In</b> qui la met en service ou hors "
+    "bouton propre à la bande (<b>Narrow</b>, ou <b>shelf / cloche</b>) et un bouton <b>In</b> qui la met en service ou hors "
     "service.")
 m.p("Le <b>gain</b> va de 0 à 15 dB sur 23 crans : par pas de 0,5 dB jusqu'à 7 dB, puis de 1 dB. Par défaut, une bande "
     "amplifie. Le bouton <b>Cut</b> la fait atténuer à la place, du même nombre de dB. Sur les shelves, c'est la courbe "
     "inverse exacte ; sur les cloches, le Cut est plus serré que le boost.")
 m.table([
     ["Bande", "Type", "Fréquences (11 crans)", "Défaut"],
-    ["Low", "Shelf grave, ou coupe-bas résonant (Filter)", "12, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200 Hz", "60 Hz"],
+    ["Low", "Shelf grave ou cloche", "12, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200 Hz", "60 Hz"],
     ["Bottom", "Cloche", "20, 30, 40, 60, 80, 100, 150, 200, 250, 300, 400 Hz", "100 Hz"],
     ["Middle", "Cloche", "150, 200, 300, 400, 500, 700 Hz, 1, 1,5, 2, 2,5, 3,5 kHz", "1 kHz"],
     ["Top", "Cloche", "700 Hz, 1, 1,5, 2, 3, 4, 5, 7, 10, 12, 16 kHz", "5 kHz"],
-    ["High", "Shelf aigu, ou coupe-haut résonant (Filter)", "2, 3, 5, 7, 10, 12, 14, 16, 20, 25, 35 kHz", "14 kHz"],
+    ["High", "Shelf aigu ou cloche", "2, 3, 5, 7, 10, 12, 14, 16, 20, 25, 35 kHz", "14 kHz"],
 ], [20, 48, 80, 22])
 m.p("<b>Narrow</b> (Bottom, Middle, Top) resserre la cloche, pour une correction ciblée plutôt qu'une couleur large. Il est volontairement plus "
     "serré que celui du museq : environ 0,6 octave en boost, jusqu'à 0,4 en Cut.")
-m.p("<b>Filter</b> (Low et High) transforme le shelf en filtre coupe-bas (Low) ou coupe-haut (High) résonant. Le potard de "
-    "gain règle alors la résonance du filtre au lieu d'un gain.")
+m.p("<b>Shelf ou cloche</b> (Low et High) : en shelf, la bande monte ou baisse tout ce qui est sous sa fréquence (Low) ou au-dessus "
+    "(High). En cloche, elle agit autour de sa fréquence, avec la même largeur que les autres cloches larges, et le son revient à "
+    "son niveau d'origine de chaque côté. Pour couper les extrêmes, utilisez Sub et Ultra. Un projet d'avant la 0.5 qui utilisait "
+    "l'ancien mode Filter s'ouvre avec cette bande éteinte ; Sub ou Ultra prend le relais si la même fréquence y existe.")
 
 m.h1("5. Tilt, Sub et Ultra")
 m.p("<b>Tilt</b> incline tout le spectre : à droite plus clair, à gauche plus chaud, de −6 à +6 dB par pas de 0,5 dB. "
@@ -77,7 +79,7 @@ m.p("<b>Sub</b> est un coupe-bas infrasonique placé en tout début de chaîne :
     "active la phase mixte : elle annule la rotation de phase du coupe-bas au-dessus de 50 Hz environ, donc le grave d'une 808 "
     "reste calé sur ses harmoniques. En dessous, le filtre garde sa phase naturelle, pour ne pas créer de pré-écho avant le "
     "kick. Cette option ajoute environ 85 ms de latence, compensée par le DAW.")
-m.p("<b>Ultra</b> est un coupe-haut ultrasonique placé en fin d'EQ, avant le Warm : Off, ou de 16 à 30 kHz, 24 dB par "
+m.p("<b>Ultra</b> est un coupe-haut ultrasonique placé en fin d'EQ, avant le Warm. La barre part de la droite : off, puis de 30 à 16 kHz en allant vers la gauche, 24 dB par "
     "octave. Il garde le contenu inaudible hors de l'étage Warm et du limiteur placé après l'EQ. Les réglages au-delà de "
     "ce que permet la fréquence d'échantillonnage restent inactifs.")
 
@@ -129,7 +131,7 @@ m.h1("8. Valeurs par défaut")
 m.table([
     ["Réglage", "Plage", "Défaut"],
     ["Gain (par bande)", "0 à 15 dB, 23 crans", "0 dB"],
-    ["Cut, Narrow, Filter, Warm, M/S, Gain match, φ", "Off / On", "Off"],
+    ["Cut, Narrow, Cloche, Warm, M/S, Gain match, φ", "Off / On", "Off"],
     ["In (par bande)", "Off / On", "On"],
     ["Tilt", "−6 à +6 dB, pas de 0,5 dB", "0 dB"],
     ["Sub", "Off, 8 à 30 Hz", "Off"],
@@ -155,6 +157,6 @@ m.h2("Garder une 808 nette")
 m.p("Avec Warm, préférez un petit boost sur Low ou Bottom : l'inductance colore surtout les gros. Pour encore plus de netteté, "
     "passez cal à −12 ou −15.")
 m.space(4)
-m.sm("Mastering EQ 0.4.2 — Dietcoke audio. Police Outfit (SIL Open Font License). Construit avec JUCE. Elysia, museq, Manley "
+m.sm("Mastering EQ 0.5.0 — Dietcoke audio. Police Outfit (SIL Open Font License). Construit avec JUCE. Elysia, museq, Manley "
      "et Massive Passive sont des marques de leurs propriétaires, sans affiliation.")
 m.build(sys.argv[1])

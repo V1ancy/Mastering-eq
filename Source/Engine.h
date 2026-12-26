@@ -1,6 +1,6 @@
 // Mastering EQ - DSP engine (no JUCE dependency, testable on its own).
 //
-// Five stepped bands per channel (Low shelf/cut, Bottom, Middle, Top bells, High shelf/cut),
+// Five stepped bands per channel (Low shelf or bell, Bottom, Middle, Top bells, High shelf or bell),
 // two channels (L/R or M/S), a linear tilt bar with flat edges, optional Warm mode (passive-EQ character: tube output stage
 // + slew limiting, 4x oversampled, inductor saturation in the low bands, a soft overshoot on the shelves), gain match and output.
 //
@@ -299,7 +299,7 @@ inline std::vector<float> mixedPhaseIR (double fc, double fs)
 }
 
 // bellCut: the boost whose exact inverse is the cut of a bell band (design only, never the kind of a band)
-enum class Kind { lowShelf, highShelf, bell, lowCut, highCut, bellCut };
+enum class Kind { lowShelf, highShelf, bell, bellCut };
 
 // Boosts: the width does not follow the gain, so a big boost does not ring longer and longer behind the music.
 // Wide: constant-Q band-pass added to the direct sound, as on the museq (Q 0.5; written here as a peaking filter, hence
@@ -312,13 +312,6 @@ inline double bellQ (double gainDb, bool narrow)
     const double base = narrow ? 2.2 : 0.55;
     const double g = std::abs (gainDb);
     return base * (1.0 + 0.6 * std::max (0.0, g - 3.0) / 12.0);
-}
-
-// resonance of the cut filters, set by the gain knob (museq style): 0 dB = gentle, +15 dB = strong peak
-inline double cutQ (double gainDb)
-{
-    if (gainDb <= 0) return 0.5 + 0.2 * (1.0 + gainDb / 15.0);   // -15 dB: 0.5 (soft), 0 dB: 0.7 (Butterworth)
-    return std::max (0.7071, std::pow (10.0, gainDb / 20.0) * 0.8);
 }
 
 // Low shelf: the corner slides down as the boost grows (passive-EQ behaviour, cf. Flavour MTC),
@@ -347,8 +340,6 @@ inline Analog analogFor (Kind k, double f0, double gainDb, bool narrow, double s
         case Kind::bellCut:   { const double Q = k == Kind::bellCut || gainDb < 0 ? bellQ (gainDb, narrow) : bellBoostQ (gainDb, narrow); return { 1, A * w / Q, w * w, 1, w / (A * Q), w * w }; }
         case Kind::lowShelf:  { const double Q = shelfQ; return { A, A * sA / Q * w, A * A * w * w, A, sA / Q * w, w * w }; }
         case Kind::highShelf: { const double Q = shelfQ; return { A * A, A * sA / Q * w, A * w * w, 1, sA / Q * w, A * w * w }; }
-        case Kind::lowCut:    return { 1, 0, 0, 1, w / cutQ (gainDb), w * w };
-        case Kind::highCut:   return { 0, 0, w * w, 1, w / cutQ (gainDb), w * w };
     }
     return { 1, 0, 0, 1, 0, 0 };
 }
@@ -450,9 +441,7 @@ inline bool stable (const Coeffs& c) { return std::abs (c.a2) < 0.99999 && std::
 // Cuts of bells and shelves are the exact inverse of the matching boost (perfect mirror).
 inline Coeffs design (Kind k, double f0, double gainDb, bool narrow, double fs, double shelfQ = 0.62, bool slidingLow = false)
 {
-    const double nyq = 0.5 * fs;
     if ((k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && gainDb == 0) return {};
-    if (k == Kind::highCut && f0 >= 0.98 * nyq && gainDb <= 0) return {};
 
     const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && gainDb < 0;
     const double g = mirror ? -gainDb : gainDb;
@@ -635,17 +624,15 @@ inline Coeffs seedSection (double fs, double fp, double zeroShift)
 inline Pair designPair (Kind k, double f0, double gainDb, bool narrow, double fs, double shelfQ = 0.62, bool slidingLow = false,
                         const Pair* neighbour = nullptr)
 {
-    const bool filter = (k == Kind::lowCut || k == Kind::highCut);
-    if (! filter && gainDb == 0) return {};
-    if (k == Kind::highCut && f0 >= 0.98 * 0.5 * fs && gainDb <= 0) return {};
-    const bool mirror = ! filter && gainDb < 0;
+    if (gainDb == 0) return {};
+    const bool mirror = gainDb < 0;
     const double g = mirror ? -gainDb : gainDb;
     const Analog h = analogFor (mirror ? inverseOf (k) : k, f0, g, narrow, shelfQ, slidingLow);
     const double fm = (slidingLow && k == Kind::lowShelf) ? lowShelfCorner (f0, g) : f0;
     const double fmax = std::min (20000.0, 0.45 * fs);
     Pair best = matchAnalog (h, fs, 2 * pi * std::min (fm, 0.42 * fs));
     double bestErr = usable (best) ? fitError (best.a, h, fs, fmax) : 1e9;
-    if (bestErr > 0.03 && k != Kind::lowCut)
+    if (bestErr > 0.03)
     {
         auto target = [&] (double f) { return h.mag2 (2 * pi * f); };
         const Coeffs one = best.a;
@@ -1013,7 +1000,7 @@ struct ChannelParams
     int gain[numBands] { gainZero, gainZero, gainZero, gainZero, gainZero };
     int freq[numBands] { freqDefault[0], freqDefault[1], freqDefault[2], freqDefault[3], freqDefault[4] };
     bool in[numBands] { true, true, true, true, true };
-    bool sw[numBands] {};          // band 0/4: filter mode (resonant low/high cut), bands 1-3: narrow
+    bool sw[numBands] {};          // band 0/4: bell instead of shelf, bands 1-3: narrow
     bool cut[numBands] {};         // CUT button: the band cuts instead of boosting
 };
 
@@ -1076,12 +1063,10 @@ private:
     template <typename Dest>
     void row (Dest& boost, Dest& cut, Kind k, double f0, bool sw, double fs, double shelfQ, int acmBand = -1, int ch = 0)
     {
-        const bool filter = (k == Kind::lowCut || k == Kind::highCut);
         for (int gi = 0; gi < numGain; ++gi)
         {
-            const double g = (acmBand >= 0 && ! filter) ? acmGain (acmBand, ch, gainTable()[gi]) : gainTable()[gi];
+            const double g = acmBand >= 0 ? acmGain (acmBand, ch, gainTable()[gi]) : gainTable()[gi];
             boost[gi] = designPair (k, f0, g, sw, fs, shelfQ, true, gi > 1 ? &boost[gi - 1] : nullptr);
-            if (filter) { cut[gi] = boost[gi]; continue; }
             cut[gi] = k == Kind::bell ? designPair (k, f0, -g, sw, fs, shelfQ, true) : boost[gi].isIdentity() ? Pair {} : invert (boost[gi]);
             if (! usable (cut[gi])) cut[gi] = designPair (k, f0, -g, sw, fs, shelfQ, true);
         }
@@ -1144,7 +1129,7 @@ public:
     float levelIn (int c) const { return (float) meterIn[c]; }
     float levelOut (int c) const { return (float) meterOut[c]; }
 
-    // overall response of a channel (parallel boosts, then series cuts/filters), for tests
+    // overall response of a channel (parallel boosts, then series cuts), for tests
     double responseDb (int channel, double f) const
     {
         const std::complex<double> z = std::polar (1.0, -2 * pi * f / fs);
@@ -1165,10 +1150,11 @@ public:
 
     static Kind kindFor (int band, bool sw)
     {
-        if (band == 0) return sw ? Kind::lowCut : Kind::lowShelf;
-        if (band == 4) return sw ? Kind::highCut : Kind::highShelf;
+        if (band == 0 && ! sw) return Kind::lowShelf;
+        if (band == 4 && ! sw) return Kind::highShelf;
         return Kind::bell;
     }
+    static bool narrowFor (int band, bool sw) { return sw && band > 0 && band < 4; }   // the bells of Low and High are always wide
 
     // dryL / dryR (optional): the untouched input, latency-aligned, used by Bypass. The processor
     // passes it when a phase-correction FIR runs before the engine, so Bypass stays truly clean.
@@ -1231,7 +1217,7 @@ public:
                     else if (k < 2) ind[1][k].reset();
                 }
             }
-            // ... cuts and the resonant filters run in series (exact mirror of the boost, deep cuts stay deep)
+            // ... cuts run in series (deep cuts stay deep)
             for (int k = 0; k < numBands; ++k)
             {
                 if (! ser[0][k].idle()) wa = ser[0][k].tick (wa);
@@ -1396,10 +1382,9 @@ private:
                 const int gi = std::clamp (cp.gain[b], 0, numGain - 1), fi = std::clamp (cp.freq[b], 0, numFreq - 1);
                 const double f = freqTable (b)[fi];
                 const Kind k = kindFor (b, cp.sw[b]);
-                const bool filter = (k == Kind::lowCut || k == Kind::highCut);
-                const bool cut = cp.cut[b] && ! filter;
+                const bool cut = cp.cut[b], narrow = narrowFor (b, cp.sw[b]);
                 const double g = cut ? -gainTable()[gi] : gainTable()[gi];
-                const bool needs = cp.in[b] && (filter || g != 0);
+                const bool needs = cp.in[b] && g != 0;
                 const bool warmShelf = q.warm && (k == Kind::lowShelf || k == Kind::highShelf);
                 Pair co {};
                 if (needs)
@@ -1407,18 +1392,17 @@ private:
                     const int sw = cp.sw[b] ? 1 : 0, ct = cut ? 1 : 0;
                     const bool acm = q.warm && b >= acmFirst;
                     const double mag = gainTable()[gi], fa = acm ? acmFreq (b, c, f) : f;
-                    const double ga = (acm && ! filter) ? (cut ? -1 : 1) * acmGain (b, c, mag) : g;
+                    const double ga = acm ? (cut ? -1 : 1) * acmGain (b, c, mag) : g;
                     const double sq = warmShelf ? shelfQWarm : shelfQClean;
                     if ((acm || warmShelf) ? (ready && tables->warmReady.load()) : ready) co = acm ? tables->acm[b - acmFirst][c][sw][ct][fi][gi]
                                   : warmShelf ? tables->warmLow[ct][fi][gi] : tables->band[b][sw][ct][fi][gi];
-                    else if (first) co = designPair (k, fa, ga, cp.sw[b], fs, sq, true);
-                    else co = fastDesign (k, fa, ga, cp.sw[b], sq, true);
+                    else if (first) co = designPair (k, fa, ga, narrow, fs, sq, true);
+                    else co = fastDesign (k, fa, ga, narrow, sq, true);
                 }
                 if (! usable (co)) co = Pair {};   // safety net: never let a bad section reach the audio
                 const bool on = needs && ! co.isIdentity();
-                const bool inSeries = filter || cut;
-                auto& toOn = inSeries ? ser[c][b] : par[c][b];
-                auto& toOff = inSeries ? par[c][b] : ser[c][b];
+                auto& toOn = cut ? ser[c][b] : par[c][b];
+                auto& toOff = cut ? par[c][b] : ser[c][b];
                 put (toOn, co, on);
                 put (toOff, Pair {}, false);   // fades out when the band changes side
             }
@@ -1431,11 +1415,12 @@ private:
             const double f = freqTable (q.solo)[std::clamp (cp.freq[q.solo], 0, numFreq - 1)];
             Coeffs bp;
             const double w = 2 * pi * f;
-            if (q.solo == 0)      bp = matchAnalog ({ 0, 0, w * w, 1, w / 0.7071, w * w }, fs, 2 * pi * std::min (f, 0.42 * fs));   // lows below f
-            else if (q.solo == 4) bp = matchAnalog ({ 1, 0, 0, 1, w / 0.7071, w * w }, fs, 2 * pi * std::min (f, 0.42 * fs));       // highs above f
+            const bool bell = kindFor (q.solo, cp.sw[q.solo]) == Kind::bell;
+            if (q.solo == 0 && ! bell)      bp = matchAnalog ({ 0, 0, w * w, 1, w / 0.7071, w * w }, fs, 2 * pi * std::min (f, 0.42 * fs));   // lows below f
+            else if (q.solo == 4 && ! bell) bp = matchAnalog ({ 1, 0, 0, 1, w / 0.7071, w * w }, fs, 2 * pi * std::min (f, 0.42 * fs));       // highs above f
             else
             {
-                const double Q = cp.sw[q.solo] ? 2.2 : 0.8;
+                const double Q = narrowFor (q.solo, cp.sw[q.solo]) ? 2.2 : 0.8;
                 bp = matchAnalog ({ 0, w / Q, 0, 1, w / Q, w * w }, fs, 2 * pi * std::min (f, 0.42 * fs));
             }
             put (soloF[c], bp, true);
@@ -1451,7 +1436,6 @@ private:
     {
         if (slidingLow && k == Kind::lowShelf) f = lowShelfCorner (f, g);
         if ((k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g == 0) return {};
-        if (k == Kind::highCut && f >= 0.49 * fs && g <= 0) return {};
         const bool mirror = (k == Kind::bell || k == Kind::lowShelf || k == Kind::highShelf) && g < 0;
         const Coeffs c = matchAnalog (analogFor (mirror ? inverseOf (k) : k, f, mirror ? -g : g, narrow, shelfQ), fs, 2 * pi * std::min (f, 0.42 * fs));
         if (mirror) { const Coeffs inv = invert (c); if (stable (inv)) return inv; }
@@ -1486,7 +1470,7 @@ inline void Tables::build (double fs)
     for (int b = 0; b < numBands; ++b)
         for (int sw = 0; sw < 2; ++sw)
             for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
-                row (band[b][sw][0][fi], band[b][sw][1][fi], Engine::kindFor (b, sw != 0), freqTable (b)[fi], sw != 0, fs, shelfQClean);
+                row (band[b][sw][0][fi], band[b][sw][1][fi], Engine::kindFor (b, sw != 0), freqTable (b)[fi], Engine::narrowFor (b, sw != 0), fs, shelfQClean);
     if (! stop.load()) ready.store (true);
     for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
         row (warmLow[0][fi], warmLow[1][fi], Kind::lowShelf, freqTable (0)[fi], false, fs, shelfQWarm);
@@ -1495,7 +1479,7 @@ inline void Tables::build (double fs)
             for (int sw = 0; sw < 2; ++sw)
                 for (int fi = 0; fi < numFreq && ! stop.load(); ++fi)
                     row (acm[b - acmFirst][c][sw][0][fi], acm[b - acmFirst][c][sw][1][fi], Engine::kindFor (b, sw != 0),
-                         acmFreq (b, c, freqTable (b)[fi]), sw != 0, fs, shelfQWarm, b, c);
+                         acmFreq (b, c, freqTable (b)[fi]), Engine::narrowFor (b, sw != 0), fs, shelfQWarm, b, c);
     if (! stop.load()) warmReady.store (true);
 }
 } // namespace deq

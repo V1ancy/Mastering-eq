@@ -1,11 +1,11 @@
 # Mastering EQ
 
 EQ musical à crans, deux canaux (L/R ou M/S), inspiré des EQ de mastering hardware.
-Cinq bandes par canal : Low (shelf ou coupe-bas résonant via Filter), Bottom, Middle, Top (cloches à largeur fixe en boost comme
-sur le museq, à Q proportionnel au gain en Cut ; bouton Narrow), High (shelf ou coupe-haut résonant via Filter). Gain de 0 à 15 dB sur 23 crans (0,5 dB jusqu'à 7 dB, puis 1 dB),
+Cinq bandes par canal : Low (shelf ou cloche), Bottom, Middle, Top (cloches à largeur fixe en boost comme
+sur le museq, à Q proportionnel au gain en Cut ; bouton Narrow), High (shelf ou cloche). Gain de 0 à 15 dB sur 23 crans (0,5 dB jusqu'à 7 dB, puis 1 dB),
 bouton Cut par bande, fréquences sur 11 positions.
 Topologie : les bandes en boost sont additionnées en parallèle (comme les passe-bandes actifs en parallèle du museq :
-deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut et les filtres passent en série,
+deux boosts qui se chevauchent s'additionnent en amplitude), les bandes en Cut passent en série,
 les shelves en miroir exact du boost.
 Warm (interrupteur) : caractère d'EQ passif façon Manley Massive Passive. Étage de sortie suréchantillonné x4 :
 noyau et lampe (H3 devant H2 comme sur les enregistrements de la vraie machine, environ 0,075 % à +4 dBu, couleur qui tient dans les
